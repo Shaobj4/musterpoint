@@ -1,0 +1,1434 @@
+"""
+Switchboard — a desktop switchboard for your Claude Code sessions (unofficial).
+
+The window:
+  Views      All · Needs you · Today · Usage · Favourites · Open now ·
+             topic groups (sorted by your local model) · Archived
+  Each row   status (working / needs you / open / on your phone), title, group
+             and first words, folder, last active, size
+  Details    summary by your local model: about, done, still to do, waiting on
+             you; how it started; last thing you asked; tokens used
+  Actions    Open (resume with Remote Control) · Show window · Phone on/off ·
+             Read (chat view) · Rename · Favourite · Group · Archive · Fork ·
+             Export to Markdown · Move to folder · Bin (30 days, restore) ·
+             Pause & reboot (reopens everything after login)
+  Search     inside every conversation, matching line highlighted
+  Keys       Enter open/show · Space read · F2 rename · Ctrl+D favourite ·
+             Delete → Bin · Ctrl+F search · F11 full screen · right-click for more
+
+The background helper (switchboard --watch, starts at login): alerts when a
+session needs you or finishes while you're elsewhere; keeps summaries, groups and
+the search index fresh; writes the Today digest each morning.
+
+Command line:
+  switchboard --list [--all]        the sessions in a terminal
+  switchboard --snapshot / --reopen what's open / reopen after a reboot
+  switchboard --summarise ID        summary by the local model
+  switchboard --digest              write today's digest now
+  switchboard --delete / --restore ID, --bin, --empty-bin [--yes]
+  switchboard --move ID... FOLDER   make sessions belong to another folder
+  switchboard --phone-on / --phone-off ID
+  switchboard --pause-plan          what Pause & reboot would close
+  switchboard --watch / --stop-watch   run / stop the background helper
+  switchboard --today               open the window on the Today page
+
+Reads Claude Code's files (~/.claude/projects, ~/.claude/sessions) and never
+edits them. Its own data: ~/.local/state/switchboard/ and
+~/.local/share/switchboard/bin. Settings: ~/.config/switchboard/config.json.
+Nothing leaves this machine.
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from .config import CFG, USER, HOME as _HOME
+
+HOME = os.path.expanduser("~")
+PROJECTS = os.path.join(HOME, ".claude", "projects")
+LIVE_DIR = os.path.join(HOME, ".claude", "sessions")
+STATE = os.path.join(HOME, ".local", "state", "switchboard")
+INDEX = os.path.join(STATE, "index-v3.json")     # cache: titles per file
+HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folder
+OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
+PREV_SET = os.path.join(STATE, "prev-boot-open.json")  # what was open before this boot
+CLAUDE = shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
+# How to start Switchboard itself (for autostart entries and relaunching)
+SELF = (os.environ.get("SWITCHBOARD_BIN") or shutil.which("switchboard")
+        or os.path.join(HOME, ".local", "bin", "switchboard"))
+TMUX_SESSION = "switchboard"
+SMALL = 30 * 1024
+SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def tmux_safe(text):
+    """tmux expands #(...) and #{...} in names and start directories (it would run
+    the command), so every # is doubled: tmux turns ## back into a plain #."""
+    return str(text).replace("#", "##")
+
+
+def _private_dir(path):
+    """Switchboard keeps copies of conversation text (search index, summaries):
+    keep its folders readable by you only."""
+    os.makedirs(path, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass        # under this, a conversation is a one-line test
+
+
+# ---- reading the conversations ----------------------------------------------
+
+def _lines(fh, start, length):
+    fh.seek(start)
+    chunk = fh.read(length)
+    lines = chunk.split(b"\n")
+    if start > 0:
+        lines = lines[1:]            # first line is cut in half: skip it
+    for raw in lines:
+        try:
+            yield json.loads(raw)
+        except ValueError:
+            continue
+
+
+def _prompt_text(entry):
+    """The text a person typed, or '' for tool results and system notes."""
+    if entry.get("type") != "user" or entry.get("isMeta"):
+        return ""
+    c = entry.get("message", {}).get("content")
+    if isinstance(c, list):
+        c = " ".join(x.get("text", "") for x in c if isinstance(x, dict)
+                     and x.get("type") == "text")
+    c = (c or "").strip()
+    return "" if c.startswith("<") else c
+
+
+def read_meta(path):
+    """Folder, title and first words of one conversation, reading only its two
+    ends (some files are hundreds of MB; the title is re-written near the end)."""
+    sid = os.path.basename(path)[:-len(".jsonl")]
+    size = os.path.getsize(path)
+    meta = {"id": sid, "cwd": "", "custom": "", "ai": "", "last_prompt": "",
+            "first_prompt": "", "cwds": []}
+    with open(path, "rb") as fh:
+        for e in _lines(fh, 0, 256 * 1024):
+            if not meta["cwd"] and e.get("cwd"):
+                meta["cwd"] = e["cwd"]
+            if not meta["first_prompt"]:
+                meta["first_prompt"] = _prompt_text(e)[:200]
+            if meta["cwd"] and meta["first_prompt"]:
+                break
+        tail = 4 * 1024 * 1024
+        for e in _lines(fh, max(0, size - tail), tail):
+            t = e.get("type")
+            if t == "custom-title" and e.get("customTitle"):
+                meta["custom"] = e["customTitle"]
+            elif t == "ai-title" and e.get("aiTitle"):
+                meta["ai"] = e["aiTitle"]
+            elif t == "last-prompt" and e.get("lastPrompt"):
+                meta["last_prompt"] = e["lastPrompt"][:200]
+            if not meta["cwd"] and e.get("cwd"):
+                meta["cwd"] = e["cwd"]
+            if e.get("cwd") and e["cwd"] not in meta["cwds"]:
+                meta["cwds"].append(e["cwd"])
+    return meta
+
+
+def folder_key(path):
+    """How Claude Code names a project folder: every character that is not a
+    letter or digit becomes '-'. /home/sam/project -> -home-sam-project"""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def load_homes():
+    try:
+        with open(HOMES) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def home_of(meta, folder, homes):
+    """The folder a session opens in: the one matching where its file is filed.
+    A session moved by this tool has no matching path inside it until it is next
+    used, so the move is recorded in homes.json."""
+    h = homes.get(meta["id"])
+    if h and folder_key(h) == folder:
+        return h
+    for c in [meta["cwd"]] + meta.get("cwds", []):
+        if c and folder_key(c) == folder:
+            return c
+    return meta["cwd"]
+
+
+def title_of(m):
+    return (m.get("custom") or m.get("ai") or m.get("first_prompt")
+            or m.get("last_prompt") or m["id"][:8]).replace("\n", " ")[:90]
+
+
+def all_sessions():
+    """Every conversation on disk, newest first. Uses a cache so only files that
+    changed since last time are read again."""
+    try:
+        with open(INDEX) as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = {}
+    fresh, out = {}, []
+    homes = load_homes()
+    for folder in os.listdir(PROJECTS) if os.path.isdir(PROJECTS) else []:
+        d = os.path.join(PROJECTS, folder)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            if not n.endswith(".jsonl") or not SESSION_ID.match(n[:-6]):
+                continue
+            p = os.path.join(d, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            c = cache.get(p)
+            if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime:
+                meta = c["meta"]
+            else:
+                try:
+                    meta = read_meta(p)
+                except OSError:
+                    continue
+            fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
+            out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime,
+                            title=title_of(meta), cwd=home_of(meta, folder, homes)))
+    os.makedirs(STATE, exist_ok=True)
+    tmp = INDEX + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(fresh, fh)
+    os.replace(tmp, INDEX)
+    st = load_state()
+    fav, arch = set(st["fav"]), set(st["archived"])
+    for s in out:
+        s["claude_title"] = s["title"]
+        if st["names"].get(s["id"]):
+            s["title"] = st["names"][s["id"]]
+        s["fav"] = s["id"] in fav
+        s["archived"] = s["id"] in arch
+        s["group"] = group_of(s["id"], st)
+    return sorted(out, key=lambda s: s["mtime"], reverse=True)
+
+
+# ---- what is running right now ------------------------------------------------
+
+def _is_claude(pid):
+    """True if process pid is Claude Code itself (its program name is claude, or
+    it is node running Claude Code), not just anything mentioning 'claude'."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            parts = [x.decode(errors="replace") for x in fh.read().split(b"\0") if x]
+    except OSError:
+        return False
+    if not parts:
+        return False
+    if os.path.basename(parts[0]) == "claude":
+        return True
+    return os.path.basename(parts[0]).startswith("node") and any(
+        "claude-code" in x or os.path.basename(x) == "claude" for x in parts[1:3])
+
+
+def live_sessions():
+    """{session id: info} for every Claude session running at this moment."""
+    out = {}
+    try:
+        names = os.listdir(LIVE_DIR)
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(LIVE_DIR, n)) as fh:
+                d = json.load(fh)
+            pid = int(d["pid"])
+            # The file can outlive its process (a crash, a power cut), so check
+            # the process is really there and really Claude.
+            if not _is_claude(pid):
+                continue
+        except (OSError, ValueError, KeyError):
+            continue
+        out[d.get("sessionId", "")] = {
+            "pid": pid, "cwd": d.get("cwd", ""), "name": d.get("name", ""),
+            "status": d.get("status", ""), "remote": bool(d.get("bridgeSessionId")),
+            "waitingFor": d.get("waitingFor") or "",
+            "tmux": d.get("tmux", ""), "kind": d.get("kind", "")}
+    return out
+
+
+def boot_time():
+    with open("/proc/stat") as fh:
+        for line in fh:
+            if line.startswith("btime"):
+                return int(line.split()[1])
+    return 0
+
+
+def snapshot(live=None, sessions=None):
+    """Remember which sessions are open. Only ever written while some are open,
+    so the first look after a reboot cannot wipe the list it is meant to restore."""
+    live = live_sessions() if live is None else live
+    interactive = {k: v for k, v in live.items() if k and v["kind"] == "interactive"}
+    if not interactive:
+        return None
+    titles = {s["id"]: s["title"] for s in (sessions or [])}
+    rec = {"saved_at": time.time(), "boot": boot_time(),
+           "sessions": [{"id": k, "cwd": v["cwd"], "title": titles.get(k, v["name"])}
+                        for k, v in sorted(interactive.items())]}
+    try:
+        with open(OPEN_SET) as fh:
+            old = json.load(fh)
+        if [s["id"] for s in old["sessions"]] == [s["id"] for s in rec["sessions"]] \
+                and old.get("boot") == rec["boot"]:
+            return old                       # nothing changed, keep the file quiet
+    except (OSError, ValueError, KeyError):
+        pass
+    os.makedirs(STATE, exist_ok=True)
+    # The first save after a reboot would overwrite the list of what was open
+    # BEFORE it; keep that one aside so "Reopen what was open before" still works.
+    try:
+        with open(OPEN_SET) as fh:
+            old = json.load(fh)
+        if old.get("boot") != rec["boot"]:
+            os.replace(OPEN_SET, PREV_SET)
+    except (OSError, ValueError):
+        pass
+    tmp = OPEN_SET + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(tmp, OPEN_SET)
+    return rec
+
+
+def before_reboot(sessions):
+    """The sessions to bring back after a reboot, and how we know.
+
+    Best: the list saved while they were open (if saved before this boot).
+    Fallback: conversations that were active in the 6 hours before this boot.
+    """
+    bt = boot_time()
+    for path in (OPEN_SET, PREV_SET):
+        try:
+            with open(path) as fh:
+                rec = json.load(fh)
+            if rec.get("boot") != bt:
+                ids = [s["id"] for s in rec["sessions"]]
+                when = time.strftime("%d %b %H:%M", time.localtime(rec["saved_at"]))
+                return ids, f"open before the reboot (saved {when})"
+        except (OSError, ValueError, KeyError):
+            continue
+    ids = [s["id"] for s in sessions if bt - 6 * 3600 <= s["mtime"] <= bt
+           and s["size"] >= SMALL]
+    return ids, "active in the 6 hours before this boot (no saved list)"
+
+
+# ---- opening ------------------------------------------------------------------
+
+def rc_name(title):
+    return title[:60]
+
+
+TERMINALS = ["gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "wezterm",
+             "tilix", "mate-terminal", "x-terminal-emulator", "xterm"]
+
+
+def _terminal():
+    want = CFG.get("terminal", "auto")
+    if want and want != "auto":
+        return want if shutil.which(want) else None
+    return next((t for t in TERMINALS if shutil.which(t)), None)
+
+
+def run_in_terminal(title, cwd, argv):
+    """Open a new terminal window in cwd running argv. Returns (ok, message)."""
+    t = _terminal()
+    if not t:
+        return False, ("no terminal program found; set \"terminal\" in "
+                       "~/.config/switchboard/config.json")
+    if t == "gnome-terminal":
+        cmd = [t, "--window", f"--title={title}", f"--working-directory={cwd}", "--"] + argv
+    elif t == "konsole":
+        cmd = [t, "--workdir", cwd, "-e"] + argv
+    elif t in ("xfce4-terminal", "mate-terminal", "tilix"):
+        cmd = [t, f"--title={title}", f"--working-directory={cwd}", "-x"] + argv
+    elif t == "kitty":
+        cmd = [t, "--title", title, "--directory", cwd] + argv
+    elif t == "alacritty":
+        cmd = [t, "--title", title, "--working-directory", cwd, "-e"] + argv
+    elif t == "wezterm":
+        cmd = [t, "start", "--cwd", cwd, "--"] + argv
+    else:
+        cmd = [t, "-T", title, "-e"] + argv
+    try:
+        subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        return False, f"couldn't start {t}: {e}"
+    return True, "opened"
+
+
+def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
+    """Reopen one conversation in its own folder with Remote Control on.
+
+    tab_tmux (default): a terminal tab running tmux, holding Claude. It looks
+    and behaves like a plain tab (closing it ends the session), but because
+    tmux holds the terminal, this tool can later type /remote-control into it
+    to switch the phone connection on or off.
+    use_tmux: no tab at all, just a background tmux window (no screen / SSH).
+    Returns (ok, message)."""
+    if not SESSION_ID.match(s.get("id", "")):
+        return False, "not a valid session id"
+    cwd = s.get("cwd") or HOME
+    if not os.path.isdir(cwd):
+        return False, f"folder not found: {cwd} (is that drive plugged in?)"
+    name = rc_name(("Fork of " if fork else "") + s["title"])
+    claude = (f"{shlex.quote(CLAUDE)} --resume {shlex.quote(s['id'])}" + (" --fork-session" if fork else "")
+              + f" --remote-control {shlex.quote(name)}")
+    if use_tmux is None:
+        use_tmux = not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
+    if use_tmux:
+        if subprocess.run(["tmux", "has-session", "-t", TMUX_SESSION],
+                          capture_output=True).returncode != 0:
+            subprocess.run(["tmux", "new-session", "-d", "-s", TMUX_SESSION,
+                            "-n", "sb-" + s["id"][:8], "-c", tmux_safe(cwd), claude])
+        else:
+            subprocess.run(["tmux", "new-window", "-t", TMUX_SESSION,
+                            "-n", "sb-" + s["id"][:8], "-c", tmux_safe(cwd), claude])
+        return True, f"opened in tmux session '{TMUX_SESSION}'"
+    # The tab stays open after Claude exits, so an error message stays readable.
+    script = (f"{claude}; echo; echo '[Claude has exited. Close this tab when done.]'; "
+              f"exec bash")
+    if tab_tmux:
+        name = "sb-" + s["id"][:8] + ("-fork" + str(int(time.time()) % 10000) if fork else "")
+        # Inside the session: no tmux status bar (looks like a normal tab), mouse
+        # wheel scrolls, and closing the tab ends the session as it always did.
+        setup = ("tmux set-option status off \\; set-option mouse on \\; "
+                 "set-option destroy-unattached on \\; set-option set-titles on \\; "
+                 "set-option set-titles-string '#{pane_title}' >/dev/null 2>&1; ")
+        argv = ["tmux", "start-server", ";", "set-option", "-g", "history-limit", "50000",
+                ";", "new-session", "-s", tmux_safe(name), "-c", tmux_safe(cwd),
+                "bash", "-c", setup + script]
+    else:
+        argv = ["bash", "-c", script]
+    ok, msg = run_in_terminal(s["title"][:40], cwd, argv)
+    if not ok:
+        return False, msg
+    return True, "opened in its own window" + (" (tmux)" if tab_tmux else "")
+
+
+# ---- bringing a running session's window to the front ---------------------------
+#
+# Claude Code titles its terminal window with the session's name, after a status
+# mark (✳ idle, ◐ working...). So: list every window with wmctrl, strip the mark,
+# match the name, and ask the window manager to raise that window (wmctrl -a is
+# a polite request, the same one a taskbar click makes).
+
+def _windows():
+    out = []
+    r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True).stdout
+    for line in r.splitlines():
+        p = line.split(None, 3)
+        if len(p) == 4 and p[1] != "-1":
+            out.append((p[0], re.sub(r"^\W+", "", p[3]).strip()))
+    return out
+
+
+def focus_session(s, lv):
+    if not lv:
+        return False, "it isn't running any more"
+    names = {n.strip() for n in (s.get("title", ""), s.get("title", "")[:40],
+                                 lv.get("name", "")) if n and len(n.strip()) >= 3}
+    wins = [(wid, t) for wid, t in _windows() if t != "Switchboard"]
+    hits = [wid for wid, t in wins if t in names]
+    if not hits:   # titles can be cut short, or carry extra words after the name
+        hits = [wid for wid, t in wins
+                if any(len(n) >= 12 and (t.startswith(n) or n.startswith(t) and len(t) >= 12)
+                       for n in names)]
+    if len(hits) == 1:
+        subprocess.run(["wmctrl", "-i", "-a", hits[0]])
+        return True, "brought to the front"
+    if len(hits) > 1:
+        subprocess.run(["wmctrl", "-i", "-a", hits[0]])
+        return True, f"{len(hits)} windows share that name; raised the first"
+    # No window, but held by tmux with nobody watching (a detached session):
+    # open a window onto it. Closing that window only detaches; it keeps running.
+    tsess = lv.get("tmux", "").split(":", 1)[0]
+    if tsess:
+        clients = subprocess.run(["tmux", "list-clients", "-t", tsess], capture_output=True,
+                                 text=True).stdout.strip()
+        if not clients:
+            run_in_terminal((s.get("title") or tsess)[:40], HOME, ["tmux", "attach", "-t", tsess])
+            return True, ("it was running in the background with no window; opened one "
+                          "(closing it just hides it again, the session keeps running)")
+    return False, ("couldn't find its window (it may be a background tab in another "
+                   "window, or renamed). Look for: " + (s.get("title") or "")[:50])
+
+
+# ---- switching Remote Control on/off in a running session ------------------------
+#
+# Only possible for sessions running inside tmux, because tmux can type into
+# them. Safety: we only type when the session is not busy AND its input box is
+# on screen and empty, so we can never answer a permission question or add to
+# something half-typed. Every change is checked against Claude's own record.
+
+def _pane(lv):
+    t = lv.get("tmux", "")
+    return t.rsplit(".", 1)[-1] if "%" in t else t
+
+
+def _screen(pane):
+    return subprocess.run(["tmux", "capture-pane", "-p", "-t", pane],
+                          capture_output=True, text=True).stdout
+
+
+def _input_box_empty(text):
+    lines = [l.rstrip() for l in text.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    idx = [i for i, l in enumerate(lines) if l.startswith("❯")]
+    if not idx:
+        return False
+    i = idx[-1]
+    below = lines[i + 1:i + 2]
+    return (len(lines) - i <= 6 and lines[i].replace("\xa0", " ").strip() == "❯"
+            and bool(below) and below[0].startswith("─"))
+
+
+def _wait(cond, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def set_remote(sid, on):
+    """Switch Remote Control on or off in a running session. Returns (ok, msg)."""
+    lv = live_sessions().get(sid)
+    if not lv:
+        return False, "not open"
+    if lv["remote"] == on:
+        return True, "already " + ("on" if on else "off")
+    pane = _pane(lv)
+    if not pane:
+        return False, ("runs in a plain terminal tab, so this app can't type into it. "
+                       "Type /remote-control in it yourself (sessions opened from this "
+                       "app from now on can be switched)")
+    if lv["status"] == "busy":
+        return False, "it is busy working; try again when it has finished"
+    if not _input_box_empty(_screen(pane)):
+        return False, ("its input box isn't empty, or it is asking you something; "
+                       "nothing typed")
+    subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/remote-control"])
+    time.sleep(1.0)
+    subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    if on:
+        ok = _wait(lambda: live_sessions().get(sid, {}).get("remote"), 20)
+        return ok, "on — it shows in the Claude app" if ok else "didn't confirm; look at the tab"
+    # Off: the command opens a menu; move the cursor to "Disconnect" and check
+    # it is really there before pressing Enter.
+    opts = ["Disconnect this session", "Show QR code", "Continue"]
+    if not _wait(lambda: opts[0] in _screen(pane), 8):
+        return False, "the Remote Control menu didn't appear; look at the tab"
+    scr = _screen(pane).splitlines()
+    cur = next((k for k, o in enumerate(opts)
+                for l in scr if o in l and l.lstrip().startswith("❯")), None)
+    if cur is None:
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Escape"])
+        return False, "couldn't read the menu; closed it, nothing changed"
+    for _ in range(cur):
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Up"])
+        time.sleep(0.2)
+    if not any(opts[0] in l and l.lstrip().startswith("❯") for l in _screen(pane).splitlines()):
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Escape"])
+        return False, "cursor wasn't on Disconnect; closed the menu, nothing changed"
+    subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    ok = _wait(lambda: not live_sessions().get(sid, {}).get("remote", True), 10)
+    return ok, "off — removed from the Claude app" if ok else "didn't confirm; look at the tab"
+
+
+# ---- moving a session to another folder ------------------------------------------
+
+def rehome(s, new_cwd, live=None):
+    """Make a session belong to another folder: move its files to the project
+    folder Claude Code uses for new_cwd. Your own files are not touched.
+    A moved session resumes there with its full memory and keeps saving in the
+    new place. Returns (ok, message)."""
+    live = live_sessions() if live is None else live
+    if s["id"] in live:
+        return False, "it is open right now; close it first"
+    new_cwd = os.path.realpath(os.path.expanduser(new_cwd))
+    if not os.path.isdir(new_cwd):
+        return False, f"no such folder: {new_cwd}"
+    old_dir = os.path.dirname(s["path"])
+    new_dir = os.path.join(PROJECTS, folder_key(new_cwd))
+    if old_dir == new_dir:
+        return False, "already there"
+    moves = [(s["path"], os.path.join(new_dir, os.path.basename(s["path"])))]
+    side = s["path"][:-len(".jsonl")]
+    if os.path.isdir(side):
+        moves.append((side, os.path.join(new_dir, os.path.basename(side))))
+    if any(os.path.lexists(dst) for _src, dst in moves):
+        return False, "a session with that id is already in the new folder; nothing moved"
+    os.makedirs(new_dir, exist_ok=True)
+    for src, dst in moves:
+        shutil.move(src, dst)
+    homes = load_homes()
+    homes[s["id"]] = new_cwd
+    os.makedirs(STATE, exist_ok=True)
+    with open(HOMES + ".tmp", "w") as fh:
+        json.dump(homes, fh, indent=1)
+    os.replace(HOMES + ".tmp", HOMES)
+    return True, f"now belongs to {short_dir(new_cwd)}"
+
+
+# ---- the Bin --------------------------------------------------------------------
+#
+# Deleting moves every file Claude keeps for a session into the Bin, laid out
+# exactly as it was under ~/.claude, so Restore is a move back. Anything in the
+# Bin longer than BIN_DAYS is deleted for good the next time this tool runs.
+# Left alone on purpose: ~/.claude/history.jsonl (the up-arrow list of things
+# you typed, shared by all sessions) and the session's scratch folder in /tmp
+# (emptied at every boot anyway).
+
+CLAUDE_DIR = os.path.join(HOME, ".claude")
+BIN = os.path.join(HOME, ".local", "share", "switchboard", "bin")
+_private_dir(STATE)
+_private_dir(BIN)
+BIN_DAYS = 30
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def session_files(s):
+    """Every path Claude keeps for one session (only those that exist)."""
+    sid = s["id"]
+    base = s["path"][:-len(".jsonl")]
+    cands = [s["path"], base,
+             os.path.join(CLAUDE_DIR, "file-history", sid),
+             os.path.join(CLAUDE_DIR, "session-env", sid),
+             os.path.join(CLAUDE_DIR, "tasks", sid),
+             os.path.join(CLAUDE_DIR, "todos", sid + ".json")]
+    return [p for p in cands if os.path.lexists(p)]
+
+
+def du(path):
+    total = 0
+    for dp, _dn, fn in os.walk(path):
+        for f in fn:
+            try:
+                total += os.lstat(os.path.join(dp, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def move_to_bin(s, live=None):
+    """Returns (ok, message)."""
+    live = live_sessions() if live is None else live
+    if not UUID.match(s["id"]):
+        return False, "not a session id"
+    if s["id"] in live:
+        return False, "it is open right now; close it first"
+    dest = os.path.join(BIN, s["id"])
+    if os.path.exists(dest):
+        return False, "already in the Bin"
+    files = session_files(s)
+    os.makedirs(os.path.join(dest, "files"))
+    info = {"id": s["id"], "title": s["title"], "cwd": s.get("cwd", ""),
+            "deleted_at": time.time(), "size": sum(du(p) if os.path.isdir(p)
+                                                   else os.lstat(p).st_size for p in files),
+            "moved": []}
+    for p in files:
+        rel = os.path.relpath(p, CLAUDE_DIR)
+        target = os.path.join(dest, "files", rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.move(p, target)
+        info["moved"].append(rel)
+        with open(os.path.join(dest, "info.json"), "w") as fh:   # after every move
+            json.dump(info, fh, indent=1)
+    return True, f"moved to the Bin ({len(files)} items, restorable for {BIN_DAYS} days)"
+
+
+def bin_items():
+    out = []
+    try:
+        names = os.listdir(BIN)
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(os.path.join(BIN, n, "info.json")) as fh:
+                info = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not SESSION_ID.match(n) or not isinstance(info.get("moved"), list):
+            continue
+        info["id"] = n                                   # trust the folder name only
+        info.setdefault("title", n)
+        info.setdefault("size", 0)
+        info["deleted_at"] = float(info.get("deleted_at") or time.time())
+        info["days_left"] = max(0, BIN_DAYS - (time.time() - info["deleted_at"]) / 86400)
+        out.append(info)
+    return sorted(out, key=lambda i: i["deleted_at"], reverse=True)
+
+
+def restore(sid):
+    """Move a session's files back where they came from. Returns (ok, message)."""
+    if not UUID.match(sid):
+        return False, "not a session id"
+    dest = os.path.join(BIN, sid)
+    try:
+        with open(os.path.join(dest, "info.json")) as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return False, "not in the Bin"
+    root = os.path.realpath(CLAUDE_DIR)
+    for r in info.get("moved", []):
+        if not os.path.realpath(os.path.join(CLAUDE_DIR, r)).startswith(root + os.sep):
+            return False, "the Bin record points outside ~/.claude; nothing moved"
+    clash = [r for r in info["moved"] if os.path.lexists(os.path.join(CLAUDE_DIR, r))]
+    if clash:
+        return False, f"something already exists at ~/.claude/{clash[0]}; nothing moved"
+    for rel in info["moved"]:
+        src = os.path.join(dest, "files", rel)
+        if os.path.lexists(src):
+            target = os.path.join(CLAUDE_DIR, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.move(src, target)
+    shutil.rmtree(dest)
+    return True, "restored"
+
+
+def delete_forever(sid):
+    if not UUID.match(sid):
+        return False, "not a session id"
+    dest = os.path.join(BIN, sid)
+    if not os.path.isdir(dest):
+        return False, "not in the Bin"
+    shutil.rmtree(dest)
+    return True, "deleted for good"
+
+
+def purge_old():
+    """Delete for good anything in the Bin longer than BIN_DAYS. Returns count."""
+    n = 0
+    for i in bin_items():
+        if i["days_left"] <= 0:
+            delete_forever(i["id"])
+            n += 1
+    return n
+
+
+# ---- presentation helpers ---------------------------------------------------------
+
+def ago(ts):
+    s = time.time() - ts
+    if s < 3600:
+        return f"{int(s // 60)} min ago"
+    if s < 86400:
+        return f"{int(s // 3600)} h ago"
+    if s < 7 * 86400:
+        return f"{int(s // 86400)} days ago"
+    return time.strftime("%d %b %Y", time.localtime(ts))
+
+
+def short_dir(p):
+    return p.replace(HOME, "~", 1) if p.startswith(HOME) else p
+
+
+def size_h(n):
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{n // 1024} KB"
+
+
+def status_of(s, live):
+    lv = live.get(s["id"])
+    if lv:
+        if lv["remote"]:
+            return "● open now · 📱 on your phone"
+        if lv.get("tmux"):
+            return "● open now · not on phone (Phone on)"
+        return "● open in a plain tab · type /remote-control there"
+    if s.get("cwd") and not os.path.isdir(s["cwd"]):
+        return "⚠ folder not found (drive unplugged?)"
+    return ""
+
+
+# ---- your own names, favourites, archive and groups ------------------------------------
+#
+# Kept in the app's own file, never in Claude's: ~/.local/state/switchboard/state.json
+
+STATE_FILE = os.path.join(STATE, "state.json")
+GROUP_HINTS = dict(CFG["groups"])
+GROUPS = list(GROUP_HINTS)
+
+
+def load_state():
+    try:
+        with open(STATE_FILE) as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        st = {}
+    for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
+                     ("dismissed", {}), ("alerts", {"needs": True, "finished": True})):
+        st.setdefault(k, empty)
+    return st
+
+
+def save_state(st):
+    os.makedirs(STATE, exist_ok=True)
+    with open(STATE_FILE + ".tmp", "w") as fh:
+        json.dump(st, fh, indent=1)
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
+
+
+def update_state(fn):
+    """Read, change, write, in one go (the window and the watcher both use it)."""
+    st = load_state()
+    fn(st)
+    save_state(st)
+    return st
+
+
+def group_of(sid, st, summary=None):
+    """Your own choice of group wins; otherwise the one the local model picked."""
+    g = st["group"].get(sid)
+    if g:
+        return g
+    if summary is None:
+        try:
+            with open(os.path.join(STATE, "summaries", sid + ".json")) as fh:
+                summary = json.load(fh).get("summary", {})
+        except (OSError, ValueError):
+            summary = {}
+    return summary.get("group") or ""
+
+
+FILLER = re.compile(r"^\W*(none|n/?a|nothing|no (specific |further |outstanding |open |pending )?"
+                    r"(questions?|decisions?|items?|actions?|tasks?)|there are no|nothing is "
+                    r"(pending|waiting|outstanding)|no .*(pending|required|needed|waiting))\b",
+                    re.IGNORECASE)
+
+
+def real_items(items):
+    """Drop the model's filler ("None", "No questions are pending" ...)."""
+    return [x for x in (items or []) if x.strip() and not FILLER.search(x.strip())]
+
+
+def waiting_items(s, st):
+    """Unanswered questions / things only the user can do, from the session's
+    summary, minus the ones already ticked off."""
+    rec, _stale = cached_summary(s)
+    if not rec:
+        return []
+    done = set(st["dismissed"].get(s["id"], []))
+    return [x for x in real_items(rec["summary"].get("waiting_on_you")) if x not in done]
+
+
+TODO_FILE = os.path.expanduser(CFG.get("todo_file") or "")
+
+
+def add_to_todo(title, item):
+    """Add one item to your to-do file (config "todo_file"), in a section for that
+    session, newest at the top (after the file's first lines). Returns a message."""
+    if not TODO_FILE:
+        return "no to-do file set (\"todo_file\" in ~/.config/switchboard/config.json)"
+    try:
+        text = open(TODO_FILE).read()
+    except OSError:
+        text = "# To do\n\n"
+    item = " ".join(str(item).split())               # one line per item
+    title = " ".join(str(title).split())
+    head = f"## {title} (from Switchboard)"
+    line = f"- [ ] {item}"
+    if line in text:
+        return "already on your to-do list"
+    if head in text:
+        i = text.index(head) + len(head)
+        j = text.find("\n", i) + 1
+        text = text[:j] + line + "\n" + text[j:]
+    else:
+        k = text.find("\n## ")
+        k = len(text) if k < 0 else k + 1
+        text = text[:k] + f"{head}\n{line}\n\n" + text[k:]
+    real = os.path.realpath(TODO_FILE)               # keep a symlinked file a symlink
+    with open(real + ".tmp", "w") as fh:
+        fh.write(text)
+    try:
+        os.chmod(real + ".tmp", os.stat(real).st_mode & 0o7777)
+    except OSError:
+        pass
+    os.replace(real + ".tmp", real)
+    return "added to your to-do list"
+
+
+# ---- summaries by the local model -----------------------------------------------------
+#
+# A local model (any OpenAI-compatible server: llama.cpp, Ollama, LM Studio) reads
+# a trimmed copy of the conversation (what you typed and what Claude replied, no
+# tool output) and writes: what it's about, what got done, what's still
+# outstanding, what's waiting on you, a status and a topic group. Nothing leaves
+# this machine. Summaries are saved, and redone only when the session has grown.
+
+LLM_URL = os.environ.get("SB_LLM_URL") or CFG["llm_url"].rstrip("/")
+LLM_MODEL = CFG.get("llm_model") or ""
+# Optional: when nothing answers at LLM_URL, start our own llama-server with the
+# configured model, and stop it after OWN_IDLE seconds unused.
+try:
+    OWN_PORT = int(CFG.get("own_server_port") or 8091)
+except (TypeError, ValueError):
+    OWN_PORT = 8091
+OWN_URL = f"http://127.0.0.1:{OWN_PORT}"
+OWN_BIN = os.path.expanduser(CFG.get("own_server_bin") or "")
+OWN_MODEL = os.path.expanduser(CFG.get("own_server_model") or "")
+OWN_PID = os.path.join(STATE, "llm.pid")
+OWN_USED = os.path.join(STATE, "llm.last-used")
+OWN_IDLE = 600
+SUMMARY_DIR = os.path.join(STATE, "summaries")
+DIGEST_CHARS = 28000          # fits the model's 12k-token memory with room to answer
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "about": {"type": "string"},
+        "done": {"type": "array", "items": {"type": "string"}},
+        "outstanding": {"type": "array", "items": {"type": "string"}},
+        "waiting_on_you": {"type": "array", "items": {"type": "string"}},
+        "status": {"type": "string",
+                   "enum": ["finished", "in progress", "waiting on you", "stuck"]},
+        "group": {"type": "string"},          # enum filled in from GROUPS below
+    },
+    "required": ["about", "done", "outstanding", "waiting_on_you", "status", "group"],
+}
+SUMMARY_SCHEMA["properties"]["group"]["enum"] = GROUPS
+SUMMARY_PROMPT = """You summarise one Claude Code session for its owner, {user}.
+Write plain English, no jargon. Read the conversation
+(USER = what {user} typed, CLAUDE = what Claude replied) and return JSON:
+- about: 2-3 sentences on what this session is for and where it got to.
+- done: up to 5 short bullets of things actually finished.
+- outstanding: up to 5 short bullets of work not finished yet (next steps,
+  things Claude said it would do, open problems). Empty if none.
+- waiting_on_you: up to 4 short bullets of questions or decisions Claude asked
+  {user} that they haven't answered, or things only {user} can do. If there are none,
+  return an EMPTY list: never write "none", "no questions" or similar.
+- status: finished / in progress / waiting on you / stuck.
+- group: the one topic that fits best, from this list: {groups}.
+Only use what is in the conversation. Do not invent anything."""
+
+
+def digest(path, budget=DIGEST_CHARS):
+    """The conversation as plain text: the user's messages and Claude's replies,
+    without tool calls or tool output. Very long ones keep the start and the end."""
+    size = os.path.getsize(path)
+    parts = []
+    with open(path, "rb") as fh:
+        spans = [(0, size)] if size < 24 * 1024 * 1024 else \
+                [(0, 2 * 1024 * 1024), (size - 16 * 1024 * 1024, 16 * 1024 * 1024)]
+        for start, length in spans:
+            for e in _lines(fh, start, length):
+                t = e.get("type")
+                if t == "user":
+                    txt = _prompt_text(e)
+                    if txt:
+                        parts.append("USER: " + txt[:700])
+                elif t == "assistant":
+                    c = e.get("message", {}).get("content")
+                    if isinstance(c, list):
+                        txt = " ".join(x.get("text", "") for x in c if isinstance(x, dict)
+                                       and x.get("type") == "text").strip()
+                        if txt:
+                            parts.append("CLAUDE: " + txt[:900])
+    text = "\n\n".join(parts)
+    if len(text) > budget:
+        text = (text[:4000] + "\n\n[... the middle of the conversation is left out ...]\n\n"
+                + text[-(budget - 4200):])
+    return text
+
+
+def _props(url):
+    """Name of the model a server offers, or None if nothing answers there."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url + "/v1/models", timeout=3) as r:
+            d = json.load(r)
+        ids = [m.get("id", "") for m in d.get("data", [])]
+        if LLM_MODEL and url == LLM_URL:
+            return LLM_MODEL
+        name = ids[0] if ids else "local model"
+        return re.sub(r"\.gguf$", "", os.path.basename(name))
+    except Exception:
+        return None
+
+
+def llm_info():
+    """(ready?, model name or reason) — without starting anything."""
+    for url in (LLM_URL, OWN_URL):
+        name = _props(url)
+        if name:
+            return True, name
+    if OWN_BIN and OWN_MODEL and os.path.exists(OWN_BIN) and os.path.exists(OWN_MODEL):
+        return True, "local model (starts when needed)"
+    return False, (f"no local model answering at {LLM_URL} (set \"llm_url\" in "
+                   "~/.config/switchboard/config.json)")
+
+
+def ensure_llm(wait=120):
+    """URL of a running local model: the configured server if it answers,
+    otherwise our own llama-server (if configured), started now.
+    Returns (url or None, model name or reason)."""
+    for url in (LLM_URL, OWN_URL):
+        name = _props(url)
+        if name:
+            if url == OWN_URL:
+                open(OWN_USED, "w").close()
+            return url, name
+    if not (OWN_BIN and OWN_MODEL and os.path.exists(OWN_BIN) and os.path.exists(OWN_MODEL)):
+        return None, (f"no local model answering at {LLM_URL} (set \"llm_url\" in "
+                      "~/.config/switchboard/config.json)")
+    os.makedirs(STATE, exist_ok=True)
+    log = open(os.path.join(STATE, "llm.log"), "ab")
+    p = subprocess.Popen([OWN_BIN, "-m", OWN_MODEL, "--host", "127.0.0.1", "--port", str(OWN_PORT),
+                          # no -ngl: llama.cpp fits as many layers as the graphics
+                          # card has room for and runs the rest on the processor
+                          "-c", "12288", "-fa", "on", "--jinja",
+                          "--reasoning-budget", "0", "--threads", str(max(2, (os.cpu_count() or 4) // 2))],
+                         stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    with open(OWN_PID, "w") as fh:
+        fh.write(str(p.pid))
+    open(OWN_USED, "w").close()
+    if _wait(lambda: _props(OWN_URL) or p.poll() is not None, wait) and p.poll() is None:
+        return OWN_URL, _props(OWN_URL)
+    return None, "the local model didn't start (see ~/.local/state/switchboard/llm.log)"
+
+
+def stop_own_llm_if_idle(idle=OWN_IDLE):
+    """Stop our own model copy once it has been unused for a while."""
+    try:
+        pid = int(open(OWN_PID).read())
+        last = os.path.getmtime(OWN_USED)
+    except (OSError, ValueError):
+        return False
+    if time.time() - last < idle or not _alive(pid):
+        if not _alive(pid):
+            os.remove(OWN_PID)
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            if b"llama-server" not in fh.read():
+                return False
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        os.remove(OWN_PID)
+    except OSError:
+        pass
+    return True
+
+
+def summary_path(sid):
+    return os.path.join(SUMMARY_DIR, sid + ".json")
+
+
+def cached_summary(s):
+    """(summary record or None, is it older than the session?)"""
+    try:
+        with open(summary_path(s["id"])) as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None, True
+    return rec, rec.get("size") != s["size"]
+
+
+def summarise(s, timeout=600):
+    """Ask the local model. Returns (ok, record or message). Can take a while:
+    the model may be serving other requests too."""
+    import urllib.request
+    url, model = ensure_llm()
+    if not url:
+        return False, model
+    text = digest(s["path"])
+    if not text.strip():
+        return False, "nothing to summarise (no messages found)"
+    body = {
+        "messages": [{"role": "system",
+                      "content": SUMMARY_PROMPT.replace("{user}", USER).replace("{groups}", "; ".join(
+                          f"{g} ({h})" for g, h in GROUP_HINTS.items()))},
+                     {"role": "user", "content": f"Session title: {s['title']}\n"
+                                                 f"Folder: {short_dir(s['cwd'])}\n\n{text}"}],
+        "temperature": 0.2, "max_tokens": 900, **({"model": LLM_MODEL} if LLM_MODEL else {}),
+        "response_format": {"type": "json_schema",
+                            "json_schema": {"name": "summary", "schema": SUMMARY_SCHEMA}},
+    }
+    req = urllib.request.Request(url + "/v1/chat/completions",
+                                 data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.load(r)
+        summary = json.loads(out["choices"][0]["message"]["content"])
+    except Exception as e:
+        return False, f"the local model didn't answer properly ({str(e)[:80]})"
+    if url == OWN_URL:
+        open(OWN_USED, "w").close()
+    rec = {"id": s["id"], "size": s["size"], "mtime": s["mtime"], "made_at": time.time(),
+           "model": model, "seconds": round(time.time() - t0, 1),
+           "digest_chars": len(text), "summary": summary}
+    os.makedirs(SUMMARY_DIR, exist_ok=True)
+    with open(summary_path(s["id"]) + ".tmp", "w") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(summary_path(s["id"]) + ".tmp", summary_path(s["id"]))
+    return True, rec
+
+
+# ---- the daily digest -------------------------------------------------------------------
+#
+# Each morning (or when you ask), the local model turns the summaries of every
+# session active in the last 24 hours into one short briefing.
+
+DIGEST_DIR = os.path.join(STATE, "digests")
+DIGEST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "done": {"type": "array", "items": {"type": "string"}},
+        "waiting_on_you": {"type": "array", "items": {"type": "string"}},
+        "suggestions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["headline", "done", "waiting_on_you", "suggestions"],
+}
+DIGEST_PROMPT = """You write {user}'s daily briefing from summaries of their Claude Code
+sessions over the last day. Plain English, no jargon, short. Return JSON:
+- headline: one sentence on the day overall.
+- done: up to 8 bullets of things finished, each starting with the session's short
+  name in square brackets, e.g. "[Website] Fixed the login page".
+- waiting_on_you: up to 8 bullets of decisions or tasks only {user} can do, same format.
+  Empty list if none; never write "none".
+- suggestions: up to 3 bullets on what would be most useful to do today.
+Only use what is in the summaries. Do not invent anything."""
+
+
+def digest_path(day=None):
+    return os.path.join(DIGEST_DIR, (day or time.strftime("%Y-%m-%d")) + ".json")
+
+
+def latest_digest():
+    try:
+        days = sorted(f for f in os.listdir(DIGEST_DIR) if f.endswith(".json"))
+        with open(os.path.join(DIGEST_DIR, days[-1])) as fh:
+            return json.load(fh)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def make_digest(sessions, hours=24, timeout=600):
+    """Ask the local model for today's briefing. Returns (ok, record or message)."""
+    import urllib.request
+    cutoff = time.time() - hours * 3600
+    recent = [s for s in sessions if s["mtime"] >= cutoff and not s.get("archived")
+              and s["size"] >= SMALL]
+    if not recent:
+        return False, "no sessions were active in the last day"
+    st = load_state()
+    parts = []
+    for s in sorted(recent, key=lambda x: x["mtime"], reverse=True)[:25]:
+        rec, _ = cached_summary(s)
+        if rec:
+            sm = rec["summary"]
+            parts.append(f"SESSION: {s['title']}\nAbout: {sm.get('about', '')}\n"
+                         f"Done: {'; '.join(real_items(sm.get('done')))}\n"
+                         f"Still to do: {'; '.join(real_items(sm.get('outstanding')))}\n"
+                         f"Waiting on {USER}: {'; '.join(waiting_items(s, st))}")
+        else:
+            parts.append(f"SESSION: {s['title']}\nLast thing {USER} asked: {s.get('last_prompt', '')}")
+    text = "\n\n".join(parts)[:DIGEST_CHARS]
+    url, model = ensure_llm()
+    if not url:
+        return False, model
+    body = {"messages": [{"role": "system", "content": DIGEST_PROMPT.replace("{user}", USER)},
+                         {"role": "user", "content": text}],
+            "temperature": 0.3, "max_tokens": 1200, **({"model": LLM_MODEL} if LLM_MODEL else {}),
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": "digest", "schema": DIGEST_SCHEMA}}}
+    req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(json.load(r)["choices"][0]["message"]["content"])
+    except Exception as e:
+        return False, f"the local model didn't answer properly ({str(e)[:80]})"
+    for k in ("done", "waiting_on_you", "suggestions"):
+        d[k] = real_items(d.get(k))
+    rec = {"day": time.strftime("%Y-%m-%d"), "made_at": time.time(), "model": model,
+           "seconds": round(time.time() - t0, 1), "sessions": [s["id"] for s in recent],
+           "digest": d}
+    os.makedirs(DIGEST_DIR, exist_ok=True)
+    with open(digest_path() + ".tmp", "w") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(digest_path() + ".tmp", digest_path())
+    if url == OWN_URL:
+        open(OWN_USED, "w").close()
+    return True, rec
+
+
+# ---- reading a conversation -------------------------------------------------------------
+
+def _tool_line(name, inp):
+    """One plain line describing a tool call, e.g. 'Bash — list the drives'."""
+    inp = inp if isinstance(inp, dict) else {}
+    for key in ("description", "command", "file_path", "path", "url", "query", "pattern",
+                "prompt", "skill", "subagent_type"):
+        v = inp.get(key)
+        if isinstance(v, str) and v.strip():
+            return f"{name} — {v.strip().splitlines()[0][:160]}"
+    return name
+
+
+def transcript(path):
+    """The conversation as a list of entries:
+       {"role": "user" | "claude" | "tool", "text", "ts", "tool", "input", "result"}
+    Tool results are attached to the tool call they answer (trimmed)."""
+    out, by_tool = [], {}
+    with open(path, "rb") as fh:
+        for raw in fh:
+            if b'"user"' not in raw and b'"assistant"' not in raw:
+                continue
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            ts = e.get("timestamp", "")
+            c = e.get("message", {}).get("content")
+            if e.get("type") == "user":
+                txt = _prompt_text(e)
+                if txt:
+                    out.append({"role": "user", "text": txt, "ts": ts})
+                elif isinstance(c, list):
+                    for x in c:
+                        if isinstance(x, dict) and x.get("type") == "tool_result":
+                            r = x.get("content")
+                            if isinstance(r, list):
+                                r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
+                            t = by_tool.get(x.get("tool_use_id"))
+                            if t is not None:
+                                t["result"] = (r or "")[:1500]
+            elif isinstance(c, list):
+                for x in c:
+                    if not isinstance(x, dict):
+                        continue
+                    if x.get("type") == "text" and x.get("text", "").strip():
+                        out.append({"role": "claude", "text": x["text"], "ts": ts})
+                    elif x.get("type") == "tool_use":
+                        t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,
+                             "text": _tool_line(x.get("name", "tool"), x.get("input")),
+                             "input": json.dumps(x.get("input", {}), indent=1)[:1500],
+                             "result": ""}
+                        by_tool[x.get("id")] = t
+                        out.append(t)
+    return out
+
+
+def export_markdown(s, dest):
+    """Save the conversation as Markdown (your messages, Claude's replies, one line
+    per tool step). Returns the path written."""
+    ent = transcript(s["path"])
+    lines = [f"# {s['title']}", "",
+             f"- Folder: `{s.get('cwd', '')}`", f"- Session: `{s['id']}`",
+             f"- Last active: {time.strftime('%d %b %Y %H:%M', time.localtime(s['mtime']))}",
+             f"- Exported by Switchboard on {time.strftime('%d %b %Y %H:%M')}", ""]
+    for e in ent:
+        if e["role"] == "user":
+            lines += ["## You", "", e["text"], ""]
+        elif e["role"] == "claude":
+            lines += ["## Claude", "", e["text"], ""]
+        else:
+            lines += [f"> 🔧 {e['text']}", ""]
+    with open(dest, "w") as fh:
+        fh.write("\n".join(lines))
+    return dest
+
+
+# ---- pause, reboot, reopen ----------------------------------------------------------
+#
+# 1. Record the open sessions in a "reopen after boot" note, and make sure a
+#    login autostart entry exists that reads it (it does nothing without a note).
+# 2. Close each session cleanly: tmux ones get /exit typed in (when idle);
+#    others get SIGTERM, the polite "please stop" signal. Claude writes each
+#    message to disk as it happens, so only an unfinished reply could be lost.
+# 3. Reboot. 4. At login the autostart entry waits for the sessions' folders
+#    (external drives can mount a little after login), reopens them, deletes the note.
+
+REOPEN_FLAG = os.environ.get("SB_REOPEN_FLAG") or os.path.join(STATE, "reopen-after-boot.json")
+AUTOSTART = os.path.join(HOME, ".config", "autostart", "switchboard-reopen.desktop")
+AUTOSTART_TEXT = f"""[Desktop Entry]
+Type=Application
+Name=Switchboard — reopen after reboot
+Comment=Reopens Claude sessions paused by "Pause & reboot". Does nothing otherwise.
+Exec="{SELF}" --autoreopen
+Icon=utilities-terminal
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+"""
+SCRATCH_WARN = 50 * 1024 * 1024
+
+
+def scratch_of(sid):
+    """Bytes in a session's /tmp scratch folder, which every boot wipes."""
+    base = f"/tmp/claude-{os.getuid()}"
+    total = 0
+    try:
+        for proj in os.listdir(base):
+            d = os.path.join(base, proj, sid, "scratchpad")
+            if os.path.isdir(d):
+                total += du(d)
+    except OSError:
+        pass
+    return total
+
+
+def pause_plan(sessions=None):
+    """Everything 'Pause & reboot' would touch, for the confirm screen."""
+    by_id = {s["id"]: s for s in (sessions or all_sessions())}
+    plan = []
+    for sid, lv in sorted(live_sessions().items()):
+        if lv["kind"] != "interactive" or not sid:
+            continue
+        s = by_id.get(sid, {})
+        plan.append({"id": sid, "title": s.get("title") or lv["name"],
+                     "cwd": s.get("cwd") or lv["cwd"], "status": lv["status"],
+                     "tmux": lv.get("tmux", ""), "pid": lv["pid"],
+                     "remote": lv["remote"], "scratch": scratch_of(sid)})
+    return plan
+
+
+def arm_reopen(plan):
+    os.makedirs(STATE, exist_ok=True)
+    rec = {"created": time.time(), "boot": boot_time(),
+           "sessions": [{"id": p["id"], "title": p["title"], "cwd": p["cwd"]} for p in plan]}
+    with open(REOPEN_FLAG + ".tmp", "w") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(REOPEN_FLAG + ".tmp", REOPEN_FLAG)
+    os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+    try:
+        with open(AUTOSTART) as fh:
+            same = fh.read() == AUTOSTART_TEXT
+    except OSError:
+        same = False
+    if not same:
+        with open(AUTOSTART, "w") as fh:
+            fh.write(AUTOSTART_TEXT)
+    return rec
+
+
+def disarm_reopen():
+    try:
+        os.remove(REOPEN_FLAG)
+    except OSError:
+        pass
+
+
+def _alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def close_session(p):
+    """Close one running session cleanly. Returns (ok, message)."""
+    pid = p["pid"]
+    how = ""
+    pane = p["tmux"].rsplit(".", 1)[-1] if "%" in p["tmux"] else ""
+    if pane and p["status"] != "busy" and _input_box_empty(_screen(pane)):
+        subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/exit"])
+        time.sleep(0.8)
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+        how = "typed /exit"
+        if _wait(lambda: not _alive(pid), 10):
+            return True, "closed (" + how + ")"
+    try:
+        os.kill(pid, signal.SIGTERM)
+        how = (how + ", then " if how else "") + "sent SIGTERM"
+    except ProcessLookupError:
+        return True, "already closed"
+    if _wait(lambda: not _alive(pid), 10):
+        return True, "closed (" + how + ")"
+    return False, "still running after 10 s; the reboot will stop it"
+
+
+def can_reboot():
+    r = subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager", "CanReboot"],
+                       capture_output=True, text=True).stdout
+    return r.split('"')[1] if '"' in r else "unknown"
+
+
+def do_reboot():
+    """Reboot now if allowed without a password; otherwise ask the desktop to show
+    its own restart dialog (needed when someone else is logged in, e.g. over SSH)."""
+    if can_reboot() == "yes":
+        subprocess.Popen(["systemctl", "reboot"])
+        return "rebooting"
+    for cmd in (["cinnamon-session-quit", "--reboot"], ["gnome-session-quit", "--reboot"],
+                ["mate-session-save", "--shutdown-dialog"], ["xfce4-session-logout", "--reboot"],
+                ["qdbus", "org.kde.LogoutPrompt", "/LogoutPrompt", "promptReboot"]):
+        if shutil.which(cmd[0]):
+            subprocess.Popen(cmd)
+            return "asked the desktop to show its restart dialog"
+    return "couldn't reboot without a password: please restart from your desktop's menu"
+
+
+def autoreopen(dry=False, wait_secs=180):
+    """Run at login. Reopen sessions paused by 'Pause & reboot', once."""
+    try:
+        with open(REOPEN_FLAG) as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return "nothing to reopen"
+    if rec.get("boot") == boot_time() and not dry:
+        return "same boot as the pause (no reboot happened); left the note in place"
+    want = [x for x in rec["sessions"] if x["id"] not in live_sessions()]
+    # External drives can mount a little after login: give them time.
+    _wait(lambda: all(os.path.isdir(x["cwd"]) for x in want), 0 if dry else wait_secs)
+    by_id = {s["id"]: s for s in all_sessions()}
+    report = []
+    for x in want:
+        s = by_id.get(x["id"])
+        if not s:
+            report.append(f"✗ {x['title'][:50]} — no longer on disk")
+            continue
+        if dry:
+            report.append(f"would open: {s['title'][:50]} in {short_dir(s['cwd'])}"
+                          f"{'' if os.path.isdir(s['cwd']) else '  (folder missing now)'}")
+            continue
+        ok, msg = open_session(s)
+        report.append(f"{'✓' if ok else '✗'} {s['title'][:50]} — {msg}")
+        time.sleep(1.0)
+    if not dry:
+        disarm_reopen()
+        failed = [r for r in report if r.startswith("✗")]
+        subprocess.run(["notify-send", "-i", "utilities-terminal", "Switchboard",
+                        f"Reopened {len(report) - len(failed)} of {len(report)} sessions"
+                        + (f"; {len(failed)} could not open" if failed else "")])
+        if failed:   # show the window so the banner offers the rest
+            subprocess.Popen([SELF],
+                             start_new_session=True)
+    return "\n".join(report) or "all were already open"

@@ -1,0 +1,238 @@
+"""The background helper (switchboard --watch), started at login.
+
+Every 2 seconds it looks at which Claude sessions are running and what they are
+doing (Claude writes that to ~/.claude/sessions/<pid>.json), and:
+
+  * alerts you when a session stops to ask you something ("needs you"), or
+    finishes a piece of work while you're looking at another window;
+  * keeps summaries fresh: once a session has been quiet for 90 seconds and has
+    grown since its last summary, the local model summarises it again (at most
+    every 15 minutes per session); and slowly fills in summaries for anything
+    active in the last 7 days;
+  * stops our own copy of the local model once it has sat unused for 10 minutes.
+
+Only one helper runs at a time (a lock file). Alerts can be switched off in the
+window's menu; the choice lives in state.json.
+"""
+
+import fcntl
+import html
+import threading
+import queue
+
+from .core import *          # noqa: F401,F403
+from .core import _windows, _alive  # noqa: F401
+
+LOCK = os.path.join(STATE, "watch.lock")
+PIDFILE = os.path.join(STATE, "watch.pid")
+
+
+def stop():
+    """Stop the running helper (by its recorded process number). Returns a message."""
+    try:
+        pid = int(open(PIDFILE).read())
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read()
+        if b"--watch" not in cmd or b"switchboard" not in cmd:
+            return "no helper running"
+        os.kill(pid, signal.SIGTERM)
+        return f"stopped the helper (process {pid})"
+    except (OSError, ValueError):
+        return "no helper running"
+QUIET_BEFORE_SUMMARY = 90
+MIN_GAP_PER_SESSION = 15 * 60
+BACKFILL_DAYS = 7
+MIN_BUSY_FOR_ALERT = 30
+
+
+def active_window_title():
+    r = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True,
+                       text=True).stdout.split()
+    if not r:
+        return ""
+    try:
+        wid = int(r[-1], 16)
+    except ValueError:
+        return ""
+    for w, t in _windows():
+        if int(w, 16) == wid:
+            return t
+    return ""
+
+
+def _looking_at(s, lv):
+    t = active_window_title()
+    names = {n for n in (s.get("title", ""), s.get("title", "")[:40], lv.get("name", "")) if n}
+    return bool(t) and any(t == n or (len(n) >= 12 and t.startswith(n)) for n in names)
+
+
+def notify(title, body, s, lv, urgent=False):
+    """Desktop alert with a Show button that brings the session's window forward."""
+    print(time.strftime("%H:%M:%S"), "alert:", title, "|", body, flush=True)
+
+    def run():
+        cmd = ["notify-send", "-a", "Switchboard", "-i", "utilities-terminal",
+               "-A", "show=Show"]
+        if urgent:
+            cmd += ["-u", "critical"]
+        # Notification daemons may render markup, and conversation text ends up here.
+        esc = lambda t: html.escape(str(t), quote=False)
+        out = subprocess.run(cmd + ["--", esc(title), esc(body)], capture_output=True,
+                             text=True).stdout
+        if out.strip() == "show":
+            live = live_sessions().get(s["id"]) if s.get("id") else None
+            if live:
+                focus_session(s, live)
+            elif not s.get("id"):                # the digest: open the app on Today
+                subprocess.Popen([SELF, "--today"],
+                                 start_new_session=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def gpu_busy(limit=40):
+    """True while the graphics card is working hard (a game, say): automatic
+    summaries wait, so they never cause stutter."""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu",
+                            "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                           timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False                    # no NVIDIA card (or tool): never block summaries
+    try:
+        return int(r.strip().split()[0]) > limit
+    except (ValueError, IndexError):
+        return False
+
+
+class Watcher:
+
+    def __init__(self, interval=2):
+        self.interval = interval
+        self.prev, self.busy_since, self.quiet_since = {}, {}, {}
+        self.last_summary_try = {}
+        self.sessions, self.by_id, self.sessions_at = [], {}, 0
+        self.jobs = queue.Queue()
+        self.queued = set()
+
+    def refresh_sessions(self, force=False):
+        if force or time.time() - self.sessions_at > 60:
+            try:
+                self.sessions = all_sessions()
+                self.by_id = {s["id"]: s for s in self.sessions}
+            except Exception:
+                pass
+            self.sessions_at = time.time()
+
+    def want_summary(self, sid):
+        s = self.by_id.get(sid)
+        if not s or sid in self.queued or s["size"] < SMALL:
+            return
+        if time.time() - self.last_summary_try.get(sid, 0) < MIN_GAP_PER_SESSION:
+            return
+        rec, stale = cached_summary(s)
+        if not stale:
+            return
+        self.queued.add(sid)
+        self.jobs.put(sid)
+
+    def summariser(self):
+        while True:
+            sid = self.jobs.get()
+            while gpu_busy():
+                time.sleep(60)
+            self.refresh_sessions(force=True)
+            s = self.by_id.get(sid)
+            self.last_summary_try[sid] = time.time()
+            if s and cached_summary(s)[1]:
+                ok, rec = summarise(s)
+                print(time.strftime("%H:%M:%S"), "summary", s["title"][:50], "ok" if ok else rec,
+                      flush=True)
+            self.queued.discard(sid)
+            time.sleep(5)
+
+    def backfill(self):
+        """Fill in summaries for recent sessions, one at a time, when idle."""
+        cutoff = time.time() - BACKFILL_DAYS * 86400
+        for s in self.sessions:
+            if s["mtime"] >= cutoff and self.jobs.qsize() < 2:
+                self.want_summary(s["id"])
+
+    def step(self):
+        live = {k: v for k, v in live_sessions().items() if v["kind"] == "interactive"}
+        st = load_state()
+        now = time.time()
+        if set(live) - set(self.by_id):
+            self.refresh_sessions(force=True)
+        for sid, lv in live.items():
+            new, old = lv["status"], self.prev.get(sid)
+            s = self.by_id.get(sid, {"id": sid, "title": lv["name"]})
+            if new in ("busy", "shell"):
+                self.busy_since.setdefault(sid, now)
+                self.quiet_since.pop(sid, None)
+            else:
+                self.quiet_since.setdefault(sid, now)
+            if old is not None and new != old:
+                if new == "waiting" and st["alerts"].get("needs", True):
+                    notify(f"⏳ {s['title'][:60]} needs you",
+                           {"input needed": "Claude is asking you a question."}.get(
+                               lv.get("waitingFor") or "", lv.get("waitingFor")
+                               or "Claude is asking you something."), s, lv, True)
+                elif new == "idle" and old in ("busy", "shell") and st["alerts"].get("finished", True):
+                    took = now - self.busy_since.get(sid, now)
+                    if took >= MIN_BUSY_FOR_ALERT and not _looking_at(s, lv):
+                        notify(f"✅ {s['title'][:60]} has finished",
+                               f"Worked for {int(took // 60)} min {int(took % 60)} s.", s, lv)
+            if new not in ("busy", "shell"):
+                self.busy_since.pop(sid, None)
+                if now - self.quiet_since.get(sid, now) >= QUIET_BEFORE_SUMMARY:
+                    self.refresh_sessions()
+                    self.want_summary(sid)
+        self.prev = {k: v["status"] for k, v in live.items()}
+
+    def run(self):
+        os.makedirs(STATE, exist_ok=True)
+        self.lockfh = open(LOCK, "w")
+        try:
+            fcntl.flock(self.lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("Another helper is already running; nothing to do.")
+            return
+        with open(PIDFILE, "w") as fh:
+            fh.write(str(os.getpid()))
+        print(time.strftime("%H:%M:%S"), "Switchboard helper started", flush=True)
+        self.refresh_sessions(force=True)
+        threading.Thread(target=self.summariser, daemon=True).start()
+        n = 0
+        while True:
+            try:
+                self.step()
+                if n % 30 == 0:                     # every 60 s: keep search fresh
+                    from . import search
+                    search.update(self.sessions)
+                if n % 150 == 0 and time.localtime().tm_hour >= 6 and \
+                        not os.path.exists(digest_path()) and not gpu_busy():
+                    ok, rec = make_digest(self.sessions)  # once each morning
+                    if ok:
+                        print(time.strftime("%H:%M:%S"), "daily digest written", flush=True)
+                        st = load_state()
+                        if st["alerts"].get("digest", True):
+                            notify("☀ Your daily digest is ready",
+                                   rec["digest"].get("headline", "")[:200],
+                                   {"id": "", "title": ""}, {})
+                if n % 15 == 0:                     # every 30 s
+                    if stop_own_llm_if_idle():
+                        print(time.strftime("%H:%M:%S"), "stopped the idle model copy", flush=True)
+                    self.refresh_sessions()
+                    self.backfill()
+            except Exception as e:                  # keep running whatever happens
+                print(time.strftime("%H:%M:%S"), "error:", e, flush=True)
+            n += 1
+            time.sleep(self.interval)
+
+
+def main():
+    import sys
+    if not sys.stdout.isatty():          # started at login: keep a log instead
+        log = open(os.path.join(STATE, "watch.log"), "a", buffering=1)
+        sys.stdout = sys.stderr = log
+    Watcher().run()

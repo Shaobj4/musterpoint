@@ -1,0 +1,232 @@
+"""The reader: one conversation shown as a chat, without opening the session.
+
+Safety: conversations can contain text from web pages Claude fetched, so the
+page runs with page scripts off, no images loaded, raw HTML shown as text, and
+links opening in your normal browser instead of inside the reader.
+"""
+
+import html
+import re
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gtk, Gdk, GLib, WebKit2      # noqa: E402
+import markdown                                        # noqa: E402
+
+from .core import transcript, export_markdown, short_dir, ago, size_h, HOME   # noqa: E402
+
+MAX_ENTRIES = 1600          # very long sessions: the start and the most recent part
+
+
+def _md():
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "sane_lists"])
+    # Show any HTML in the text as text, and never fetch images.
+    for name in ("html_block",):
+        try:
+            md.preprocessors.deregister(name)
+        except (KeyError, ValueError):
+            pass
+    for name in ("html", "image_link", "image_reference", "short_image_ref"):
+        try:
+            md.inlinePatterns.deregister(name)
+        except (KeyError, ValueError):
+            pass
+    return md
+
+
+def _hex(rgba):
+    return "#%02x%02x%02x" % (int(rgba.red * 255), int(rgba.green * 255), int(rgba.blue * 255))
+
+
+def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea"):
+    md = _md()
+    parts = []
+    shown = entries
+    cut = 0
+    if len(entries) > MAX_ENTRIES:
+        cut = len(entries) - MAX_ENTRIES
+        shown = entries[:100] + [None] + entries[-(MAX_ENTRIES - 100):]
+    for e in shown:
+        if e is None:
+            parts.append(f'<div class="cut">… {cut} steps in the middle are left out here. '
+                         'Export to Markdown to read everything.</div>')
+            continue
+        when = html.escape(e.get("ts", "")[11:16])
+        if e["role"] == "user":
+            body = html.escape(e["text"]).replace("\n", "<br>")
+            parts.append(f'<div class="msg user"><div class="who">You <span>{when}</span></div>'
+                         f'<div class="body">{body}</div></div>')
+        elif e["role"] == "claude":
+            md.reset()
+            parts.append(f'<div class="msg claude"><div class="who">Claude <span>{when}</span>'
+                         f'</div><div class="body">{md.convert(e["text"])}</div></div>')
+        else:
+            res = (f'<div class="res-h">result</div><pre>{html.escape(e["result"])}</pre>'
+                   if e.get("result") else "")
+            parts.append(f'<details class="tool"><summary>🔧 {html.escape(e["text"])}</summary>'
+                         f'<pre>{html.escape(e.get("input", ""))}</pre>{res}</details>')
+    # Only web and mail links survive (no javascript:, file:, data: ...).
+    parts = [re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', p) for p in parts]
+    title = html.escape(s["title"])
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+:root {{ color-scheme: dark light; }}
+body {{ background:{bg}; color:{fg}; font: 15px/1.55 "Ubuntu", "Noto Sans", sans-serif;
+        max-width: 980px; margin: 0 auto; padding: 18px 26px 80px; }}
+h1.t {{ font-size: 22px; margin: 4px 0 2px; }}
+.meta {{ opacity:.6; font-size: 13px; margin-bottom: 18px; }}
+.msg {{ border-radius: 12px; padding: 10px 14px; margin: 12px 0; }}
+.user {{ background: rgba(163,113,247,.16); border: 1px solid rgba(163,113,247,.35); margin-left: 8%; }}
+.claude {{ background: rgba(127,127,127,.08); margin-right: 4%; }}
+.who {{ font-weight: 700; font-size: 12px; opacity: .75; margin-bottom: 4px; letter-spacing: .03em; }}
+.who span {{ font-weight: 400; opacity: .7; margin-left: 6px; }}
+.body p {{ margin: .45em 0; }}
+pre, code {{ font-family: "Ubuntu Mono", monospace; font-size: 13px; }}
+pre {{ background: rgba(0,0,0,.28); padding: 8px 10px; border-radius: 8px; overflow-x: auto;
+       white-space: pre-wrap; word-break: break-word; }}
+code {{ background: rgba(127,127,127,.18); padding: 1px 4px; border-radius: 4px; }}
+pre code {{ background: none; padding: 0; }}
+table {{ border-collapse: collapse; margin: 8px 0; font-size: 14px; }}
+td, th {{ border: 1px solid rgba(127,127,127,.35); padding: 4px 8px; }}
+details.tool {{ margin: 4px 0 4px 14px; font-size: 13px; opacity: .75; }}
+details.tool summary {{ cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+details.tool[open] {{ opacity: 1; }}
+.res-h {{ font-size: 11px; opacity: .6; margin-top: 4px; }}
+.cut {{ text-align:center; opacity:.6; margin: 24px 0; font-style: italic; }}
+a {{ color: #c9a8ff; }}
+</style></head><body>
+<h1 class="t">{title}</h1>
+<div class="meta">{html.escape(short_dir(s.get('cwd','')))} · last active {html.escape(ago(s['mtime']))} ·
+{len(entries)} steps · {html.escape(size_h(s['size']))}</div>
+{''.join(parts)}
+</body></html>"""
+
+
+class Reader(Gtk.Window):
+
+    def __init__(self, parent, s, on_open=None, say=None, find=""):
+        super().__init__(title=f"Read — {s['title']}")
+        self.set_transient_for(None)
+        self.set_default_size(1000, 900)
+        self.set_icon_name("utilities-terminal")
+        self.s, self.say = s, (say or (lambda t: None))
+
+        hb = Gtk.HeaderBar(show_close_button=True, title=s["title"][:70],
+                           subtitle=f"{short_dir(s.get('cwd', ''))} · {ago(s['mtime'])}")
+        self.set_titlebar(hb)
+        if on_open:
+            b = Gtk.Button(label="Open session")
+            b.get_style_context().add_class("suggested-action")
+            b.connect("clicked", lambda *_: on_open())
+            hb.pack_start(b)
+        b = Gtk.Button(label="Export…")
+        b.set_tooltip_text("Save this conversation as a Markdown file")
+        b.connect("clicked", lambda *_: self.export())
+        hb.pack_start(b)
+        self.find = Gtk.SearchEntry(placeholder_text="Find in conversation…")
+        self.find.connect("search-changed", self.on_find)
+        self.find.connect("activate", lambda *_: self.fc.search_next())
+        hb.pack_end(self.find)
+
+        st = WebKit2.Settings()
+        st.set_enable_javascript(False)             # no scripts at all
+        st.set_enable_javascript_markup(False)
+        for name in ("set_enable_webgl", "set_enable_media", "set_enable_hyperlink_auditing",
+                     "set_enable_dns_prefetching", "set_enable_webaudio"):
+            if hasattr(st, name):
+                getattr(st, name)(False)
+        st.set_auto_load_images(False)
+        st.set_enable_plugins(False) if hasattr(st, "set_enable_plugins") else None
+        st.set_enable_html5_database(False)
+        st.set_enable_html5_local_storage(False)
+        self.web = WebKit2.WebView(settings=st)
+        self.web.connect("decide-policy", self.on_policy)
+        self.fc = self.web.get_find_controller()
+        self._find_first = find
+        self.web.connect("load-changed", self.on_loaded)
+        self.add(self.web)
+        self.connect("key-press-event", self.on_key)
+
+        ctx = parent.get_style_context() if parent else self.get_style_context()
+        okb, bg = ctx.lookup_color("theme_base_color")
+        okf, fg = ctx.lookup_color("theme_text_color")
+        self.bg, self.fg = (_hex(bg) if okb else "#2b2b2f"), (_hex(fg) if okf else "#e8e8ea")
+        self.web.load_html("<body style='background:%s;color:%s;font-family:sans-serif;"
+                           "padding:30px'>Reading…</body>" % (self.bg, self.fg), "about:blank")
+
+        def work():
+            try:
+                ent = transcript(s["path"])
+                page = build_html(s, ent, self.bg, self.fg)
+            except Exception as e:
+                page = f"<body>Couldn't read this session: {html.escape(str(e))}</body>"
+            GLib.idle_add(self.web.load_html, page, "about:blank")
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_loaded(self, web, ev):
+        """Once the conversation is shown, highlight the words you searched for."""
+        if ev == WebKit2.LoadEvent.FINISHED and self._find_first and \
+                "Reading…" not in (web.get_title() or "") and self._loaded_once:
+            self.find.set_text(self._find_first)
+            self._find_first = ""
+        if ev == WebKit2.LoadEvent.FINISHED:
+            self._loaded_once = True
+
+    _loaded_once = False
+
+    def on_policy(self, web, decision, kind):
+        """Never navigate inside the reader. Clicked links open in your browser."""
+        if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            act = decision.get_navigation_action()
+            uri = act.get_request().get_uri()
+            if uri == "about:blank":
+                return False
+            decision.ignore()
+            if act.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED and \
+                    uri.startswith(("http://", "https://")):
+                Gtk.show_uri_on_window(self, uri, Gdk.CURRENT_TIME)
+            return True
+        if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+            decision.ignore()
+            return True
+        return False
+
+    def on_find(self, entry):
+        t = entry.get_text()
+        if t:
+            self.fc.search(t, WebKit2.FindOptions.CASE_INSENSITIVE |
+                           WebKit2.FindOptions.WRAP_AROUND, 10000)
+        else:
+            self.fc.search_finish()
+
+    def on_key(self, _w, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and ev.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            self.find.grab_focus()
+            return True
+        if ev.keyval == Gdk.KEY_Escape:
+            self.destroy()
+            return True
+        if ev.keyval == Gdk.KEY_F11:
+            self.fullscreen() if not getattr(self, "_fs", False) else self.unfullscreen()
+            self._fs = not getattr(self, "_fs", False)
+            return True
+        return False
+
+    def export(self):
+        d = Gtk.FileChooserDialog(title="Export conversation", transient_for=self,
+                                  action=Gtk.FileChooserAction.SAVE)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Save", Gtk.ResponseType.OK)
+        d.set_do_overwrite_confirmation(True)
+        safe = "".join(c if c.isalnum() or c in " -_" else "-" for c in self.s["title"])[:60].strip()
+        d.set_current_folder(HOME + "/Documents" if GLib.file_test(HOME + "/Documents",
+                                                                    GLib.FileTest.IS_DIR) else HOME)
+        d.set_current_name(f"{safe or 'session'}.md")
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if path:
+            export_markdown(self.s, path)
+            self.say(f"  📄 exported to {path}")

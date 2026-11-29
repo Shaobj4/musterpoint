@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Switchboard launcher. `switchboard` opens the window; `switchboard --help` lists
+the command-line options."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+if len(sys.argv) > 1 and sys.argv[1] == "--today":
+    from switchboard import gui
+    gui.main(view="today")
+elif len(sys.argv) > 1:
+    from switchboard import cli
+    if sys.argv[1] in ("-h", "--help"):
+        print(cli.DOC)
+    elif sys.argv[1] == "--version":
+        from switchboard import __version__
+        print(__version__)
+    else:
+        cli.cli()
+else:
+    from switchboard import gui
+    gui.main()

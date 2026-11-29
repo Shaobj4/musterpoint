@@ -1,0 +1,1846 @@
+"""The Switchboard window."""
+
+import json
+import os
+import re
+import shlex
+import time
+
+from .core import *          # noqa: F401,F403
+from .core import (_input_box_empty, _screen, _wait, _lines, _prompt_text)  # noqa: F401
+
+# ---- the window -----------------------------------------------------------------------
+#
+# Layout (every divider can be dragged; positions, size and sort are remembered):
+#
+#   ┌ header bar: Open · Phone on/off · Move · Bin ········ search · Pause & reboot · ☰ ┐
+#   │ banner: "N sessions not reopened yet  [Reopen them all]"                         │
+#   │ ┌ list of sessions ───────────────────────┬ details of the selected one ───────┐ │
+#   │ │ ● Session title                         │ Title                             │ │
+#   │ │   first words you typed (dim)           │ [open] [📱 on phone]               │ │
+#   │ └─────────────────────────────────────────┴───────────────────────────────────┘ │
+#   │ activity log (drag the divider down to hide it)                                   │
+#   └───────────────────────────────────────────────────────────────────────────────────┘
+#
+# Keys: F11 full screen · Ctrl+F search · Enter open/show · Delete → Bin ·
+#       Ctrl+R refresh · Ctrl+Q quit · Esc leaves search / full screen
+
+import threading                              # noqa: E402
+import gi                                     # noqa: E402
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
+
+# store columns
+(C_ID, C_SEL, C_TITLE, C_DIR, C_WHEN, C_SIZE, C_STATUS, C_MTIME, C_BYTES,
+ C_TITLE_MK, C_STATUS_MK) = range(11)
+UI = os.path.join(STATE, "ui.json")      # sort, window size, divider positions
+
+CSS = b"""
+.sb-title      { font-size: 15pt; font-weight: 800; }
+.sb-dim        { opacity: 0.65; }
+.sb-key        { opacity: 0.55; font-size: 9pt; font-weight: bold; }
+.sb-pill       { border-radius: 999px; padding: 2px 10px; font-weight: bold; font-size: 9pt; }
+.sb-open       { background-color: alpha(#3fb950, 0.18); color: #56d364; }
+.sb-phone      { background-color: alpha(#a371f7, 0.22); color: #c9a8ff; }
+.sb-closed     { background-color: alpha(currentColor, 0.10); }
+.sb-warn       { background-color: alpha(#d29922, 0.20); color: #e3b341; }
+.sb-side       { background-color: alpha(currentColor, 0.035); }
+.sb-prompt     { background-color: alpha(currentColor, 0.06); border-radius: 8px; padding: 8px; }
+.sb-log, .sb-log text { font-family: monospace; font-size: 9pt; }
+.sb-reboot     { font-weight: bold; }
+.sb-nav row    { padding: 6px 10px; border-radius: 8px; margin: 1px 6px; }
+.sb-nav        { background-color: transparent; }
+.sb-navhead    { opacity: 0.5; font-size: 8pt; font-weight: bold; margin: 12px 16px 4px 16px; }
+.sb-count      { opacity: 0.6; font-size: 9pt; }
+.sb-card       { background-color: alpha(currentColor, 0.05); border-radius: 10px; padding: 12px;
+                 margin: 6px 14px; }
+.sb-needsnow   { border-left: 4px solid #e3b341; }
+.sb-summary    { background-color: alpha(#a371f7, 0.07); border: 1px solid alpha(#a371f7, 0.28);
+                 border-radius: 10px; padding: 12px; }
+"""
+
+GREEN, PURPLE, AMBER = "#56d364", "#c9a8ff", "#e3b341"
+
+
+def _text_sort(col):
+    """Sort text ignoring capitals, so 'apple' sits with 'Avocado'."""
+    def cmp(model, a, b, _d):
+        x, y = (model[a][col] or "").casefold(), (model[b][col] or "").casefold()
+        return (x > y) - (x < y)
+    return cmp
+
+
+def _esc(t):
+    return GLib.markup_escape_text(t or "")
+
+
+def _load_ui():
+    try:
+        with open(UI) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+class Sessions(Gtk.Window):
+
+    def __init__(self, view=None):
+        super().__init__(title="Switchboard")
+        self._start_view = view
+        self.set_icon_name("utilities-terminal")
+        self.sessions, self.live, self.by_id = [], {}, {}
+        self.ui = _load_ui()
+        self.fullscreened = False
+        self._sum_want, self._sum_timer, self._sum_running = None, None, False
+
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        self.set_default_size(self.ui.get("w", 1280), self.ui.get("h", 780))
+        if self.ui.get("max"):
+            self.maximize()
+        self.connect("window-state-event", self.on_state)
+
+        self.build_header()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(root)
+
+        # search bar (Ctrl+F or the magnifier)
+        self.search = Gtk.SearchEntry(placeholder_text="Search every conversation…")
+        self.search.set_width_chars(50)
+        self.search.connect("search-changed", lambda *_: self.on_search())
+        self.hits = None                  # {session id: (matches, snippet)} while searching inside
+        self.inside = Gtk.CheckButton(label="Inside conversations")
+        self.inside.set_tooltip_text("Search everything you and Claude wrote, not just titles")
+        self.inside.set_active(True)
+        self.inside.connect("toggled", lambda *_: self.on_search())
+        self.index_lbl = Gtk.Label()
+        self.index_lbl.get_style_context().add_class("sb-dim")
+        sbox = Gtk.Box(spacing=12)
+        sbox.pack_start(self.search, True, True, 0)
+        sbox.pack_start(self.inside, False, False, 0)
+        sbox.pack_start(self.index_lbl, False, False, 0)
+        self.searchbar = Gtk.SearchBar()
+        self.searchbar.add(sbox)
+        self.searchbar.connect_entry(self.search)
+        self.searchbar.set_show_close_button(True)
+        self.search_btn.bind_property("active", self.searchbar, "search-mode-enabled",
+                                      gi.repository.GObject.BindingFlags.BIDIRECTIONAL)
+        root.pack_start(self.searchbar, False, False, 0)
+
+        # "These were open before the reboot" banner
+        self.banner = Gtk.InfoBar(message_type=Gtk.MessageType.INFO)
+        self.banner_lbl = Gtk.Label(xalign=0)
+        self.banner_lbl.set_line_wrap(True)
+        self.banner.get_content_area().add(self.banner_lbl)
+        self.banner.add_button("Reopen them all", 1)
+        self.banner.connect("response", lambda *_: self.on_reopen())
+        self.banner.set_no_show_all(True)
+        root.pack_start(self.banner, False, False, 0)
+
+        # list | details, above the activity log — all draggable
+        self.vpane = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        self.hpane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.vpane.pack1(self.hpane, True, False)
+        self.vpane.pack2(self.build_log(), False, True)
+        self.hpane.pack1(self.build_left(), True, False)
+        self.hpane.pack2(self.build_details(), False, True)
+        root.pack_start(self.vpane, True, True, 0)
+        self._side_set = False
+        self.hpane.connect("size-allocate", self.on_hpane_alloc)
+        # The log keeps its own height (measured from the bottom), so a bigger or
+        # full-screen window gives the extra room to the list, not the log.
+        self._log_set = False
+        self.vpane.connect("size-allocate", self.on_vpane_alloc)
+
+        self.connect("key-press-event", self.on_window_key)
+        self.connect("delete-event", self.on_quit)
+        self.connect("destroy", Gtk.main_quit)
+
+        gone = purge_old()
+        if gone:
+            self.say(f"Bin: {gone} session(s) older than {BIN_DAYS} days deleted for good.")
+        self.header.set_subtitle("Reading your conversations…")
+        self.reload()
+        GLib.timeout_add_seconds(5, self.tick)
+
+    # ---- building the window -----------------------------------------------------
+
+    def _btn(self, label=None, icon=None, tip="", cb=None, style=None):
+        b = Gtk.Button()
+        box = Gtk.Box(spacing=6)
+        if icon:
+            box.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON), False, False, 0)
+        if label:
+            box.pack_start(Gtk.Label(label=label), False, False, 0)
+        b.add(box)
+        if tip:
+            b.set_tooltip_text(tip)
+        if cb:
+            b.connect("clicked", lambda *_: cb())
+        if style:
+            b.get_style_context().add_class(style)
+        return b
+
+    def build_header(self):
+        hb = Gtk.HeaderBar(show_close_button=True, title="Switchboard")
+        self.header = hb
+        self.set_titlebar(hb)
+
+        hb.pack_start(self._btn("Open", "media-playback-start-symbolic",
+                                "Open the selected sessions (or show them, if already open), "
+                                "each with Remote Control on   Enter", self.on_open,
+                                "suggested-action"))
+        phone = Gtk.Box()
+        phone.get_style_context().add_class("linked")
+        phone.pack_start(self._btn("📱 Phone on", None, "Show the selected OPEN sessions in the "
+                                   "Claude app", lambda: self.on_remote(True)), False, False, 0)
+        phone.pack_start(self._btn("off", None, "Remove the selected OPEN sessions from the "
+                                   "Claude app (they keep running here)",
+                                   lambda: self.on_remote(False)), False, False, 0)
+        hb.pack_start(phone)
+        tools = Gtk.Box()
+        tools.get_style_context().add_class("linked")
+        tools.pack_start(self._btn(None, "folder-symbolic", "Move the selected sessions to "
+                                   "another folder (your files don't move)", self.on_move),
+                         False, False, 0)
+        tools.pack_start(self._btn(None, "user-trash-symbolic", f"Move the selected sessions "
+                                   f"to the Bin ({BIN_DAYS} days to restore)   Delete",
+                                   self.on_bin), False, False, 0)
+        hb.pack_start(tools)
+
+        menu_btn = Gtk.MenuButton()
+        menu_btn.add(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        menu_btn.set_popover(self.build_menu(menu_btn))
+        hb.pack_end(menu_btn)
+        self.bin_btn = self._btn("Bin", None, "Restore or delete binned sessions", self.show_bin)
+        hb.pack_end(self.bin_btn)
+        hb.pack_end(self._btn("Pause & reboot", "system-reboot-symbolic",
+                              "Close every open session cleanly, reboot, and reopen them "
+                              "all after you log in", self.on_pause_reboot, "sb-reboot"))
+        self.search_btn = Gtk.ToggleButton()
+        self.search_btn.add(Gtk.Image.new_from_icon_name("edit-find-symbolic",
+                                                         Gtk.IconSize.BUTTON))
+        self.search_btn.set_tooltip_text("Search   Ctrl+F")
+        hb.pack_end(self.search_btn)
+
+    def build_menu(self, relative):
+        pop = Gtk.Popover(relative_to=relative)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=10, spacing=2)
+
+        def item(label, cb):
+            b = Gtk.ModelButton(text=label)
+            b.connect("clicked", lambda *_: cb())
+            box.pack_start(b, False, False, 0)
+
+        item("Reopen what was open before reboot", self.on_reopen)
+        item("Refresh   (Ctrl+R)", self.reload)
+        item("Full screen   (F11)", self.toggle_fullscreen)
+        item("Summarise and sort every session…", self.on_summarise_all)
+        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        self.show_small = Gtk.CheckButton(label="Show tiny test sessions")
+        self.show_small.set_active(self.ui.get("small", False))
+        self.show_small.connect("toggled", lambda *_: (self.filter.refilter(), self.save_ui()))
+        box.pack_start(self.show_small, False, False, 4)
+        self.show_side = Gtk.CheckButton(label="Show details panel")
+        self.show_side.set_active(self.ui.get("side", True))
+        self.show_side.connect("toggled", lambda b: self.side.set_visible(b.get_active()))
+        box.pack_start(self.show_side, False, False, 4)
+        self.show_log = Gtk.CheckButton(label="Show activity log")
+        self.show_log.set_active(self.ui.get("log", True))
+        self.show_log.connect("toggled", lambda b: self.logbox.set_visible(b.get_active()))
+        box.pack_start(self.show_log, False, False, 4)
+        self.auto_sum = Gtk.CheckButton(label="Summarise automatically (local model)")
+        self.auto_sum.set_tooltip_text("When you select a session with no summary, or one that "
+                                       "has moved on, ask your local model for a fresh one")
+        self.auto_sum.set_active(self.ui.get("autosum", True))
+        box.pack_start(self.auto_sum, False, False, 4)
+        st = load_state()
+        for key, label in (("needs", "Alert me when a session needs me"),
+                           ("finished", "Alert me when a session finishes")):
+            cb = Gtk.CheckButton(label=label)
+            cb.set_active(st["alerts"].get(key, True))
+            cb.connect("toggled", lambda b, k=key: update_state(
+                lambda st: st["alerts"].__setitem__(k, b.get_active())))
+            box.pack_start(cb, False, False, 4)
+        self.helper_lbl = Gtk.Label(xalign=0)
+        self.helper_lbl.get_style_context().add_class("sb-dim")
+        box.pack_start(self.helper_lbl, False, False, 2)
+        pop.connect("show", lambda *_: self.helper_lbl.set_markup(
+            "<small>Background helper: " + ("running ✓" if self.helper_running() else
+                                             "not running (it starts at login)") + "</small>"))
+        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        keys = Gtk.Label(xalign=0)
+        keys.set_markup("<small>Enter open/show · Delete → Bin · Ctrl+F search\n"
+                        "F2 rename · Ctrl+D favourite · right-click for more\n"
+                        "Ctrl+click / Shift+click picks several · F11 full screen</small>")
+        keys.get_style_context().add_class("sb-dim")
+        box.pack_start(keys, False, False, 4)
+        box.show_all()
+        pop.add(box)
+        return pop
+
+    def helper_running(self):
+        try:
+            pid = int(open(os.path.join(STATE, "watch.pid")).read())
+            return b"--watch" in open(f"/proc/{pid}/cmdline", "rb").read()
+        except (OSError, ValueError):
+            return False
+
+    def build_left(self):
+        box = Gtk.Box()
+        self.nav = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.nav.get_style_context().add_class("sb-nav")
+        self.nav.connect("row-selected", self.on_nav)
+        self.nav.set_header_func(self._nav_header, None)
+        nsw = Gtk.ScrolledWindow()
+        nsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        nsw.set_size_request(210, -1)
+        nsw.add(self.nav)
+        nsw.get_style_context().add_class("sb-side")
+        box.pack_start(nsw, False, False, 0)
+        self.view_key = self._start_view or self.ui.get("view", "all")
+        self.pages = Gtk.Stack()          # instant switch between pages
+        self.pages.add_named(self.build_list(), "list")
+        self.pages.add_named(self.build_needs(), "needs")
+        self.pages.add_named(self.build_today(), "today")
+        self.pages.add_named(self.build_usage(), "usage")
+        box.pack_start(self.pages, True, True, 0)
+        return box
+
+    def _nav_header(self, row, before, _d):
+        h = getattr(row, "head", None)
+        if h and (before is None or getattr(before, "head", None) != h):
+            l = Gtk.Label(label=h.upper(), xalign=0)
+            l.get_style_context().add_class("sb-navhead")
+            row.set_header(l)
+        else:
+            row.set_header(None)
+
+    def nav_rows(self):
+        """(key, label, count, section) for the sidebar."""
+        vis = [s for s in self.sessions if not s["archived"]]
+        st = load_state()
+        needs = self.needs_count(st)
+        rows = [("all", "🗂  All sessions", len(vis), "Views"),
+                ("needs", "⏳  Needs you", needs, "Views"),
+                ("today", "☀  Today", 0, "Views"),
+                ("usage", "📊  Usage", 0, "Views"),
+                ("fav", "⭐  Favourites", sum(1 for s in vis if s["fav"]), "Views"),
+                ("open", "●  Open now", sum(1 for s in vis if s["id"] in self.live), "Views")]
+        for g in GROUPS:
+            n = sum(1 for s in vis if s["group"] == g)
+            if n:
+                rows.append((f"group:{g}", g, n, "Groups"))
+        n = sum(1 for s in vis if not s["group"])
+        if n:
+            rows.append(("group:", "Not sorted yet", n, "Groups"))
+        rows.append(("archived", "🗄  Archived", sum(1 for s in self.sessions if s["archived"]),
+                     "Other"))
+        return rows
+
+    def rebuild_nav(self):
+        rows = self.nav_rows()
+        sig = [(k, n) for k, _l, n, _h in rows]
+        if sig == getattr(self, "_nav_sig", None):
+            return
+        self._nav_sig = sig
+        self._nav_building = True
+        for c in self.nav.get_children():
+            self.nav.remove(c)
+        select = None
+        for key, label, n, head in rows:
+            r = Gtk.ListBoxRow()
+            r.key, r.head = key, head
+            b = Gtk.Box(spacing=8)
+            b.pack_start(Gtk.Label(label=label, xalign=0, ellipsize=Pango.EllipsizeMode.END),
+                         True, True, 0)
+            c = Gtk.Label(label=str(n) if n else "")
+            c.get_style_context().add_class("sb-count")
+            if key == "needs" and n:
+                c.set_markup(f'<b><span foreground="{AMBER}">{n}</span></b>')
+            b.pack_end(c, False, False, 0)
+            r.add(b)
+            self.nav.add(r)
+            if key == self.view_key:
+                select = r
+        self.nav.show_all()
+        self.nav.select_row(select or self.nav.get_row_at_index(0))
+        self._nav_building = False
+
+    PAGES = {"needs": "render_needs", "today": "render_today", "usage": "render_usage"}
+
+    def on_nav(self, _lb, row):
+        if row is None:
+            return
+        if getattr(self, "_nav_building", False) and row.key == self.view_key:
+            self.pages.set_visible_child_name(row.key if row.key in self.PAGES else "list")
+            return
+        self.view_key = row.key
+        self.ui["view"] = row.key
+        if row.key in self.PAGES:
+            getattr(self, self.PAGES[row.key])()
+            self.pages.set_visible_child_name(row.key)
+        else:
+            self.pages.set_visible_child_name("list")
+            self.filter.refilter()
+
+    # ---- Today (daily digest) --------------------------------------------------------
+
+    def _page(self):
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=8, margin_bottom=16)
+        sw.add(box)
+        return sw, box
+
+    def build_today(self):
+        sw, self.today_box = self._page()
+        return sw
+
+    def _section(self, box, title, items, icon=""):
+        if not items:
+            return
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.get_style_context().add_class("sb-card")
+        h = Gtk.Label(xalign=0)
+        h.set_markup(f"<b>{icon} {_esc(title)}</b>")
+        card.pack_start(h, False, False, 0)
+        for it in items:
+            l = Gtk.Label(xalign=0, label="• " + it)
+            l.set_line_wrap(True)
+            l.set_selectable(True)
+            card.pack_start(l, False, False, 0)
+        box.pack_start(card, False, False, 0)
+
+    def render_today(self, busy=False, error=None):
+        for c in self.today_box.get_children():
+            self.today_box.remove(c)
+        rec = latest_digest()
+        top = Gtk.Box(spacing=10, margin_start=16, margin_end=16, margin_bottom=6)
+        t = Gtk.Label(xalign=0)
+        when = (f"{'today' if rec['day'] == time.strftime('%Y-%m-%d') else rec['day']}, "
+                f"written {ago(rec['made_at'])} by your local model") if rec else "not written yet"
+        t.set_markup(f"<big><b>☀ Today</b></big>\n<small><span alpha='60%'>The last day across all "
+                     f"your sessions · {_esc(when)}</span></small>")
+        top.pack_start(t, True, True, 0)
+        if busy:
+            sp = Gtk.Spinner()
+            sp.start()
+            top.pack_end(sp, False, False, 0)
+        else:
+            top.pack_end(self._btn("Write it now" if not rec else "Write again",
+                                   "view-refresh-symbolic", "Ask your local model for a fresh "
+                                   "digest of the last 24 hours", self.on_make_digest), False, False, 0)
+        self.today_box.pack_start(top, False, False, 0)
+        if error:
+            e = Gtk.Label(xalign=0, label=f"Couldn't write the digest: {error}", margin_start=16)
+            e.get_style_context().add_class("sb-dim")
+            self.today_box.pack_start(e, False, False, 0)
+        if rec:
+            d = rec["digest"]
+            hl = Gtk.Label(xalign=0, margin_start=16, margin_end=16, margin_top=4, margin_bottom=6)
+            hl.set_line_wrap(True)
+            hl.set_markup(f"<span size='large'>{_esc(d.get('headline', ''))}</span>")
+            self.today_box.pack_start(hl, False, False, 0)
+            self._section(self.today_box, "Waiting on you", d.get("waiting_on_you"), "⏳")
+            self._section(self.today_box, "Done", d.get("done"), "✅")
+            self._section(self.today_box, "Worth doing today", d.get("suggestions"), "💡")
+        elif not busy:
+            l = Gtk.Label(label="The background helper writes this every morning after 6. "
+                                "Or press “Write it now”.", margin=30)
+            l.get_style_context().add_class("sb-dim")
+            self.today_box.pack_start(l, False, False, 0)
+        self.today_box.show_all()
+
+    def on_make_digest(self):
+        self.render_today(busy=True)
+
+        def work():
+            ok, rec = make_digest(self.sessions)
+            GLib.idle_add(self.render_today, False, None if ok else rec)
+            GLib.idle_add(self.say, "☀ daily digest " + (f"written in {rec['seconds']} s" if ok
+                                                          else f"failed: {rec}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- Usage ---------------------------------------------------------------------
+
+    def build_usage(self):
+        sw, self.usage_box = self._page()
+        return sw
+
+    def render_usage(self):
+        from . import search as srch
+        for c in self.usage_box.get_children():
+            self.usage_box.remove(c)
+        days = srch.usage_by_day(30)
+        t = Gtk.Label(xalign=0, margin_start=16, margin_end=16, margin_bottom=6)
+        t.set_line_wrap(True)
+        t.set_markup("<big><b>📊 Usage</b></big>\n<small><span alpha='60%'>Tokens are pieces of "
+                     "words (about ¾ of a word each). <b>Written</b> = what Claude wrote; "
+                     "<b>read</b> = what it read, mostly re-reading the conversation so far. "
+                     "Counted from your own session files.</span></small>")
+        self.usage_box.pack_start(t, False, False, 0)
+
+        def tot(rows, n):
+            cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - (n - 1) * 86400))
+            r = [x for x in rows if x[0] >= cut]
+            return sum(x[2] for x in r), sum(x[1] + x[3] + x[4] for x in r)
+
+        def fmt(n):
+            return f"{n / 1e6:.1f} M" if n >= 1e6 else f"{n / 1e3:.0f} k"
+        tiles = Gtk.Box(spacing=10, margin_start=14, margin_end=14, homogeneous=True)
+        for label, n in (("Today", 1), ("Last 7 days", 7), ("Last 30 days", 30)):
+            w_, r_ = tot(days, n)
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            c.get_style_context().add_class("sb-card")
+            l1 = Gtk.Label(xalign=0)
+            l1.set_markup(f"<small><span alpha='60%'>{label.upper()}</span></small>")
+            l2 = Gtk.Label(xalign=0)
+            l2.set_markup(f"<span size='xx-large'><b>{fmt(w_)}</b></span> <small>written</small>")
+            l3 = Gtk.Label(xalign=0)
+            l3.set_markup(f"<small>{fmt(r_)} read</small>")
+            for l in (l1, l2, l3):
+                c.pack_start(l, False, False, 0)
+            tiles.pack_start(c, True, True, 0)
+        self.usage_box.pack_start(tiles, False, False, 0)
+
+        chart = Gtk.DrawingArea()
+        chart.set_size_request(-1, 220)
+        chart.connect("draw", self._draw_usage, days)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("sb-card")
+        h = Gtk.Label(xalign=0)
+        h.set_markup("<b>Tokens written per day</b> <small><span alpha='60%'>last 30 days</span></small>")
+        card.pack_start(h, False, False, 4)
+        card.pack_start(chart, True, True, 0)
+        self.usage_box.pack_start(card, False, False, 0)
+
+        per = srch.usage_by_session(7)
+        top = sorted(per.items(), key=lambda kv: kv[1][1], reverse=True)[:10]
+        rows = [f"{fmt(v[1])} written · {fmt(v[0] + v[2] + v[3])} read — "
+                f"{self.by_id[k]['title'][:60] if k in self.by_id else k[:8]}" for k, v in top]
+        self._section(self.usage_box, "Busiest sessions, last 7 days", rows, "🔥")
+        self.usage_box.show_all()
+
+    def _draw_usage(self, area, cr, days):
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        by = {d[0]: d[2] for d in days}
+        keys = [time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
+                for i in range(29, -1, -1)]
+        vals = [by.get(k, 0) for k in keys]
+        top = max(vals) or 1
+        pad_b, pad_t = 22, 10
+        bw = w / len(vals)
+        fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        for i, v in enumerate(vals):
+            bh = (h - pad_b - pad_t) * v / top
+            cr.set_source_rgba(0.64, 0.44, 0.97, 0.85 if i == len(vals) - 1 else 0.6)
+            cr.rectangle(i * bw + 2, h - pad_b - bh, bw - 4, bh)
+            cr.fill()
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.6)
+        cr.set_font_size(10)
+        for i in (0, 7, 14, 21, 29):
+            label = time.strftime("%d %b", time.strptime(keys[i], "%Y-%m-%d"))
+            x = i * bw + 2
+            tw = cr.text_extents(label).x_advance
+            cr.move_to(min(x, w - tw - 2), h - 6)       # keep the last label inside
+            cr.show_text(label)
+        cr.move_to(4, pad_t + 8)
+        cr.show_text(f"max {top / 1e3:.0f}k")
+
+    # ---- the Needs-you page ------------------------------------------------------------
+
+    def needs_count(self, st=None):
+        st = st or load_state()
+        n = sum(1 for k, v in self.live.items() if v["status"] == "waiting")
+        for s in self.sessions:
+            if not s["archived"]:
+                n += len(waiting_items(s, st))
+        return n
+
+    def build_needs(self):
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.needs_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=8,
+                                 margin_bottom=12)
+        sw.add(self.needs_box)
+        return sw
+
+    def render_needs(self):
+        for c in self.needs_box.get_children():
+            self.needs_box.remove(c)
+        st = load_state()
+        intro = Gtk.Label(xalign=0, margin_start=16, margin_end=16, margin_bottom=6)
+        intro.set_line_wrap(True)
+        intro.set_markup("<big><b>Needs you</b></big>\n<small>Sessions asking you something "
+                         "right now, then every unanswered question your local model found in "
+                         "the summaries. Tick them off, or send them to your to-do list.</small>")
+        self.needs_box.pack_start(intro, False, False, 0)
+        any_ = False
+        for sid, lv in sorted(self.live.items()):
+            if lv["status"] != "waiting":
+                continue
+            s = self.by_id.get(sid, {"id": sid, "title": lv["name"]})
+            card = self._card(s, now=True)
+            l = Gtk.Label(xalign=0, label="Asking you right now — "
+                          + ("a question" if lv.get("waitingFor") == "input needed"
+                             else (lv.get("waitingFor") or "waiting for you")))
+            card.pack_start(l, False, False, 0)
+            self.needs_box.pack_start(card, False, False, 0)
+            any_ = True
+        for s in sorted(self.sessions, key=lambda x: x["mtime"], reverse=True):
+            items = waiting_items(s, st) if not s["archived"] else []
+            if not items:
+                continue
+            card = self._card(s)
+            for it in items:
+                row = Gtk.Box(spacing=8)
+                l = Gtk.Label(xalign=0, label="• " + it)
+                l.set_line_wrap(True)
+                l.set_selectable(True)
+                row.pack_start(l, True, True, 0)
+                b = self._btn(None, "object-select-symbolic", "Done: tick it off",
+                              lambda s=s, it=it: self.dismiss(s, it))
+                row.pack_end(b, False, False, 0)
+                if TODO_FILE:
+                    b = self._btn(None, "mail-send-symbolic", "Send to your to-do list",
+                                  lambda s=s, it=it: self.send_todo(s, it))
+                    row.pack_end(b, False, False, 0)
+                card.pack_start(row, False, False, 0)
+            self.needs_box.pack_start(card, False, False, 0)
+            any_ = True
+        if not any_:
+            l = Gtk.Label(label="Nothing is waiting on you. 🎉", margin=40)
+            l.get_style_context().add_class("sb-dim")
+            self.needs_box.pack_start(l, False, False, 0)
+        self.needs_box.show_all()
+
+    def _card(self, s, now=False):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.get_style_context().add_class("sb-card")
+        if now:
+            card.get_style_context().add_class("sb-needsnow")
+        top = Gtk.Box(spacing=8)
+        t = Gtk.Label(xalign=0)
+        t.set_markup(f"<b>{_esc(s['title'][:80])}</b>  <small><span alpha='60%'>"
+                     f"{_esc(ago(s['mtime'])) if s.get('mtime') else ''}</span></small>")
+        t.set_ellipsize(Pango.EllipsizeMode.END)
+        top.pack_start(t, True, True, 0)
+        open_ = s["id"] in self.live
+        top.pack_end(self._btn("Show" if open_ else "Open", "media-playback-start-symbolic", "",
+                               lambda s=s: (self.raise_one(s["id"]) if s["id"] in live_sessions()
+                                            else self.launch([s["id"]]))), False, False, 0)
+        card.pack_start(top, False, False, 0)
+        return card
+
+    def dismiss(self, s, item):
+        update_state(lambda st: st["dismissed"].setdefault(s["id"], []).append(item))
+        self.say(f"  ✓ ticked off: {item[:70]}")
+        self.render_needs()
+        self._nav_sig = None
+        self.rebuild_nav()
+
+    def send_todo(self, s, item):
+        msg = add_to_todo(s["title"], item)
+        self.say(f"  📨 {item[:60]} — {msg}")
+        self.dismiss(s, item)
+
+    def build_list(self):
+        self.store = Gtk.ListStore(str, bool, str, str, str, str, str, float, float, str, str)
+        self.filter = self.store.filter_new()
+        self.filter.set_visible_func(self.visible)
+        # Click a column header to sort by it; click again to reverse.
+        self.sort = Gtk.TreeModelSort(model=self.filter)
+        for c in (C_TITLE, C_DIR, C_STATUS):
+            self.sort.set_sort_func(c, _text_sort(c), None)
+        try:
+            self.sort.set_sort_column_id(int(self.ui["col"]), Gtk.SortType(int(self.ui["order"])))
+        except (KeyError, ValueError, TypeError):
+            self.sort.set_sort_column_id(C_MTIME, Gtk.SortType.DESCENDING)
+        self.sort.connect("sort-column-changed", lambda *_: self.save_ui())
+
+        self.view = Gtk.TreeView(model=self.sort)
+        self.view.set_enable_search(False)
+        self.view.set_rubber_banding(True)
+        sel = self.view.get_selection()
+        sel.set_mode(Gtk.SelectionMode.MULTIPLE)
+        sel.connect("changed", lambda *_: self.show_details())
+        self.view.connect("row-activated", self.on_double_click)
+        self.view.connect("key-press-event", self.on_key)
+        self.view.connect("button-press-event", self.on_list_click)
+
+        # (header, shown, markup?, sorted by, width, expand)
+        for name, col_i, markup, sort_i, width, expand in (
+                ("Status", C_STATUS_MK, True, C_STATUS, 110, False),
+                ("Session", C_TITLE_MK, True, C_TITLE, 360, True),
+                ("Folder", C_DIR, False, C_DIR, 200, False),
+                ("Last active", C_WHEN, False, C_MTIME, 100, False),
+                ("Size", C_SIZE, False, C_BYTES, 70, False)):
+            cell = Gtk.CellRendererText(ypad=7, xpad=6)
+            if col_i in (C_TITLE_MK, C_DIR):
+                cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+            if col_i in (C_WHEN, C_SIZE, C_DIR):
+                cell.set_property("foreground-rgba", None)
+            col = Gtk.TreeViewColumn(name, cell, **{"markup" if markup else "text": col_i})
+            col.set_sort_column_id(sort_i)
+            col.set_clickable(True)
+            col.set_resizable(True)
+            col.set_min_width(width)
+            col.set_expand(expand)
+            self.view.append_column(col)
+
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.view)
+        return sw
+
+    def build_details(self):
+        self.side = Gtk.ScrolledWindow()
+        self.side.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.side.get_style_context().add_class("sb-side")
+        self.side.set_size_request(300, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+        self.side.add(box)
+
+        self.d_title = Gtk.Label(xalign=0, selectable=True)
+        self.d_title.set_line_wrap(True)
+        self.d_title.set_max_width_chars(28)
+        self.d_title.get_style_context().add_class("sb-title")
+        box.pack_start(self.d_title, False, False, 0)
+
+        self.d_pills = Gtk.Box(spacing=6)
+        box.pack_start(self.d_pills, False, False, 0)
+
+        self.d_sum = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.d_sum.get_style_context().add_class("sb-summary")
+        box.pack_start(self.d_sum, False, False, 4)
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        self.d_fields = {}
+        for r, key in enumerate(("Folder", "Last active", "Size", "Session ID")):
+            k = Gtk.Label(label=key.upper(), xalign=1)
+            k.get_style_context().add_class("sb-key")
+            v = Gtk.Label(xalign=0, selectable=True)
+            v.set_line_wrap(True)
+            v.set_line_wrap_mode(Pango.WrapMode.CHAR)
+            v.set_max_width_chars(30)
+            grid.attach(k, 0, r, 1, 1)
+            grid.attach(v, 1, r, 1, 1)
+            self.d_fields[key] = v
+        box.pack_start(grid, False, False, 4)
+
+        self.d_prompts = []
+        for key in ("How it started", "Last thing you asked"):
+            k = Gtk.Label(label=key.upper(), xalign=0)
+            k.get_style_context().add_class("sb-key")
+            v = Gtk.Label(xalign=0, selectable=True)
+            v.set_line_wrap(True)
+            v.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            v.set_max_width_chars(36)
+            v.get_style_context().add_class("sb-prompt")
+            box.pack_start(k, False, False, 0)
+            box.pack_start(v, False, False, 0)
+            self.d_prompts.append((k, v))
+
+        acts = Gtk.Box(spacing=6, margin_top=6)
+        self.d_open = self._btn("Open", "media-playback-start-symbolic", "", self.on_open,
+                                "suggested-action")
+        acts.pack_start(self.d_open, False, False, 0)
+        acts.pack_start(self._btn("Read", "accessories-text-editor-symbolic",
+                                  "Read the conversation without opening the session   Space",
+                                  self.on_read), False, False, 0)
+        acts.pack_start(self._btn("Copy resume command", "edit-copy-symbolic",
+                                  "Copies:  cd <folder> && claude --resume <id>",
+                                  self.copy_resume), False, False, 0)
+        box.pack_start(acts, False, False, 0)
+        self.d_empty = Gtk.Label(xalign=0)
+        self.d_empty.set_line_wrap(True)
+        self.d_empty.set_max_width_chars(36)
+        self.d_empty.get_style_context().add_class("sb-dim")
+        box.pack_start(self.d_empty, False, False, 0)
+        return self.side
+
+    def build_log(self):
+        self.logbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        head = Gtk.Label(xalign=0, margin_start=10, margin_top=4, margin_bottom=2)
+        head.set_markup("<small><b>ACTIVITY</b></small>")
+        head.get_style_context().add_class("sb-dim")
+        self.logbox.pack_start(head, False, False, 0)
+        self.log = Gtk.TextView(editable=False, cursor_visible=False, left_margin=10,
+                                top_margin=4, bottom_margin=4)
+        self.log.get_style_context().add_class("sb-log")
+        ls = Gtk.ScrolledWindow()
+        ls.set_size_request(-1, 60)
+        ls.add(self.log)
+        self.logbox.pack_start(ls, True, True, 0)
+        return self.logbox
+
+    def show_all(self):
+        super().show_all()
+        self.side.set_visible(self.show_side.get_active())
+        self.logbox.set_visible(self.show_log.get_active())
+
+    # ---- remembering the layout ------------------------------------------------------
+
+    def on_state(self, _w, ev):
+        self.fullscreened = bool(ev.new_window_state & Gdk.WindowState.FULLSCREEN)
+        self.maximized = bool(ev.new_window_state & Gdk.WindowState.MAXIMIZED)
+
+    def save_ui(self):
+        col, order = self.sort.get_sort_column_id()
+        ui = dict(self.ui)
+        if col is not None and col >= 0:
+            ui.update(col=int(col), order=int(order))
+        if not self.fullscreened and not getattr(self, "maximized", False):
+            w, h = self.get_size()
+            ui.update(w=w, h=h)
+        ui.update(max=getattr(self, "maximized", False),
+                  sidew=max(300, getattr(self, "_sidew", 440)),
+                  logh=max(60, getattr(self, "_logh", 140)), small=self.show_small.get_active(),
+                  side=self.show_side.get_active(), log=self.show_log.get_active(),
+                  autosum=self.auto_sum.get_active(), view=getattr(self, "view_key", "all"))
+        self.ui = ui
+        try:
+            os.makedirs(STATE, exist_ok=True)
+            with open(UI, "w") as fh:
+                json.dump(ui, fh)
+        except OSError:
+            pass
+
+    def on_hpane_alloc(self, pane, alloc):
+        """The details panel keeps its width, so a bigger window widens the list."""
+        if not self._side_set and alloc.width > 600:
+            self._side_set = True
+            pane.set_position(alloc.width - int(self.ui.get("sidew", 440)))
+        elif self._side_set and getattr(self, "_last_w", alloc.width) != alloc.width:
+            pane.set_position(alloc.width - self._sidew)
+        self._last_w = alloc.width
+        self._sidew = alloc.width - pane.get_position()
+
+    def on_vpane_alloc(self, pane, alloc):
+        if not self._log_set and alloc.height > 200:
+            self._log_set = True
+            pane.set_position(alloc.height - int(self.ui.get("logh", 140)))
+        elif self._log_set and getattr(self, "_last_h", alloc.height) != alloc.height:
+            # window resized: keep the log the same height
+            pane.set_position(alloc.height - self._logh)
+        self._last_h = alloc.height
+        self._logh = alloc.height - pane.get_position()
+
+    def on_quit(self, *_):
+        self.save_ui()
+        return False
+
+    def toggle_fullscreen(self):
+        self.unfullscreen() if self.fullscreened else self.fullscreen()
+
+    # ---- data ------------------------------------------------------------------------
+
+    def say(self, t):
+        buf = self.log.get_buffer()
+        buf.insert(buf.get_end_iter(), f"{time.strftime('%H:%M:%S')}  {t}\n")
+        self.log.scroll_to_iter(buf.get_end_iter(), 0.0, False, 0, 0)
+
+    def reload(self):
+        def work():
+            try:
+                s = all_sessions()
+            except Exception as e:           # never take the window down
+                GLib.idle_add(self.say, f"❌ could not read sessions: {e}")
+                return
+            GLib.idle_add(self.loaded, s)
+        threading.Thread(target=work, daemon=True).start()
+
+    def status_markup(self, s, live):
+        lv = live.get(s["id"])
+        if lv and lv["status"] == "waiting":
+            return f'<span foreground="{AMBER}"><b>⏳ needs you</b></span>'
+        if lv:
+            mk = f'<span foreground="{GREEN}">●</span> <b>open</b>'
+            if lv["status"] in ("busy", "shell"):
+                mk = f'<span foreground="{GREEN}">◐</span> <b>working</b>'
+            if lv["remote"]:
+                mk += f'  <span foreground="{PURPLE}">📱</span>'
+            return mk
+        if s.get("cwd") and not os.path.isdir(s["cwd"]):
+            return f'<span foreground="{AMBER}">⚠ no folder</span>'
+        return '<span alpha="45%">○</span>'
+
+    def title_markup(self, s):
+        hit = self.hits.get(s["id"]) if getattr(self, "hits", None) else None
+        if hit:
+            n, snip = hit
+            snip = self._snippet_markup(snip, 220)
+            star = "⭐ " if s.get("fav") else ""
+            return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{n} match"
+                    f"{'es' if n != 1 else ''}</span></small>\n<small>{snip}</small>")
+        sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
+        star = "⭐ " if s.get("fav") else ""
+        grp = f"{s['group']} · " if s.get("group") else ""
+        if sub and sub[:60] != s["title"][:60]:
+            line2 = grp + sub[:140]
+        else:
+            line2 = grp.rstrip(" ·")
+        top = f"<b>{star}{_esc(s['title'])}</b>"
+        return top + (f"\n<small><span alpha='60%'>{_esc(line2)}</span></small>" if line2 else "")
+
+    def loaded(self, sessions):
+        self.sessions = sessions
+        self.by_id = {s["id"]: s for s in sessions}
+        self.live = live_sessions()
+        snapshot(self.live, sessions)
+        keep = self.selected_ids()
+        self.store.clear()
+        for s in sessions:
+            self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
+                               size_h(s["size"]), status_of(s, self.live), s["mtime"],
+                               float(s["size"]), self.title_markup(s),
+                               self.status_markup(s, self.live)])
+        sel = self.view.get_selection()
+        for row in self.sort:
+            if row[C_ID] in keep:
+                sel.select_iter(row.iter)
+        self.update_summary()
+        self.show_details()
+        self.rebuild_nav()
+        if self.view_key == "needs":
+            self.render_needs()
+        if not getattr(self, "_indexed", False):
+            self._indexed = True
+            self.build_index_async()
+
+    def tick(self):
+        """Every 5 s: refresh only who is open (cheap), not the whole index."""
+        live = live_sessions()
+        key = lambda d: {k: (v["remote"], v["status"]) for k, v in d.items()}
+        if key(live) != key(self.live):
+            self.live = live
+            snapshot(live, self.sessions)
+            for row in self.store:
+                s = self.by_id.get(row[C_ID])
+                if s:
+                    row[C_STATUS] = status_of(s, live)
+                    row[C_STATUS_MK] = self.status_markup(s, live)
+            self.update_summary()
+            self.show_details()
+            self.rebuild_nav()
+            if self.view_key == "needs":
+                self.render_needs()
+        # summaries written by the background helper: pick them up every ~30 s
+        self._ticks = getattr(self, "_ticks", 0) + 1
+        if self._ticks % 6 == 0:
+            self.refresh_groups()
+        return True
+
+    def refresh_groups(self):
+        """Pick up groups/summaries the helper has written since, without a full reload."""
+        st = load_state()
+        changed = False
+        for s in self.sessions:
+            g = group_of(s["id"], st)
+            if g != s["group"]:
+                s["group"] = g
+                changed = True
+        if changed:
+            for row in self.store:
+                s = self.by_id.get(row[C_ID])
+                if s:
+                    row[C_TITLE_MK] = self.title_markup(s)
+        self._nav_sig = None
+        self.rebuild_nav()
+
+    def update_summary(self):
+        inter = {k: v for k, v in self.live.items() if v["kind"] == "interactive"}
+        rc = sum(1 for v in inter.values() if v["remote"])
+        needs = sum(1 for v in inter.values() if v["status"] == "waiting")
+        self.header.set_subtitle(f"{len(inter)} open · {rc} on your phone · "
+                                 + (f"⏳ {needs} need{'s' if needs == 1 else ''} you · " if needs else "")
+                                 + f"{len(self.sessions)} conversations")
+        n = len(bin_items())
+        self.bin_btn.get_child().get_children()[-1].set_label(f"Bin ({n})" if n else "Bin")
+        ids, how = before_reboot(self.sessions)
+        todo = [i for i in ids if i not in self.live and i in self.by_id]
+        if todo:
+            names = ", ".join(self.by_id[i]["title"][:30] for i in todo[:4])
+            more = f" and {len(todo) - 4} more" if len(todo) > 4 else ""
+            self.banner_lbl.set_markup(
+                f"<b>{len(todo)} session{'s' if len(todo) != 1 else ''} not reopened yet</b> "
+                f"— {_esc(how)}:\n{_esc(names + more)}")
+            self.banner.show()
+            self.banner_lbl.show()
+        else:
+            self.banner.hide()
+
+    def visible(self, model, it, _data):
+        q = self.search.get_text().strip().lower()
+        s = self.by_id.get(model[it][C_ID])
+        if s is None:
+            return False
+        v = getattr(self, "view_key", "all")
+        if v == "archived":
+            if not s["archived"]:
+                return False
+        elif s["archived"]:
+            return False
+        elif v == "fav" and not s["fav"]:
+            return False
+        elif v == "open" and s["id"] not in self.live:
+            return False
+        elif v.startswith("group:") and s["group"] != v[6:]:
+            return False
+        if not self.show_small.get_active() and s["size"] < SMALL \
+                and s["id"] not in self.live and not q:
+            return False
+        if q:
+            hay = f"{s['title']} {s['cwd']} {s.get('first_prompt', '')}".lower()
+            if all(w in hay for w in q.split()):
+                return True
+            return bool(self.hits) and s["id"] in self.hits
+        return True
+
+    # ---- search inside conversations ------------------------------------------------
+
+    def on_search(self):
+        q = self.search.get_text().strip()
+        if getattr(self, "_search_timer", None):
+            GLib.source_remove(self._search_timer)
+            self._search_timer = None
+        if not q or not self.inside.get_active() or len(q) < 2:
+            self.hits = None
+            self.index_lbl.set_text("")
+            self._restyle_hits()
+            self.filter.refilter()
+            return
+        self._search_timer = GLib.timeout_add(250, self._run_search)
+
+    def _run_search(self):
+        self._search_timer = None
+        from . import search as srch
+        q = self.search.get_text().strip()
+        self.hits = srch.search(q)
+        n = sum(c for c, _ in self.hits.values())
+        self.index_lbl.set_markup(f"<small>{n} match{'es' if n != 1 else ''} in "
+                                  f"{len(self.hits)} session{'s' if len(self.hits) != 1 else ''}"
+                                  "</small>")
+        self._restyle_hits()
+        self.filter.refilter()
+        if self.view_key == "needs":
+            for r in self.nav.get_children():
+                if r.key == "all":
+                    self.nav.select_row(r)
+        return False
+
+    def _restyle_hits(self):
+        for row in self.store:
+            s = self.by_id.get(row[C_ID])
+            if s:
+                row[C_TITLE_MK] = self.title_markup(s)
+
+    def _snippet_markup(self, snip, limit):
+        """Search snippet with the matched words highlighted. Built piece by piece so
+        tags always balance (cutting the text short never leaves one open)."""
+        out, n, on = [], 0, False
+        for part in re.split(r"([«»])", snip):
+            if part == "«":
+                on = True
+                continue
+            if part == "»":
+                on = False
+                continue
+            part = part[:max(0, limit - n)]
+            n += len(part)
+            if part:
+                out.append(f'<b><span foreground="{AMBER}">{_esc(part)}</span></b>' if on
+                           else _esc(part))
+            if n >= limit:
+                out.append("…")
+                break
+        return "".join(out)
+
+    def build_index_async(self):
+        from . import search as srch
+
+        def work():
+            r = srch.update(self.sessions)
+            if r and r[0]:
+                GLib.idle_add(self.say, f"🔎 search index: {r[0]} session(s) updated "
+                                        f"in {r[1]} s — {srch.status()}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def selected_ids(self):
+        model, paths = self.view.get_selection().get_selected_rows()
+        return [model[p][C_ID] for p in paths]
+
+    # ---- details panel ----------------------------------------------------------------
+
+    def _pill(self, text, cls):
+        l = Gtk.Label(label=text)
+        l.get_style_context().add_class("sb-pill")
+        l.get_style_context().add_class(cls)
+        return l
+
+    def show_details(self):
+        ids = self.selected_ids()
+        for c in self.d_pills.get_children():
+            self.d_pills.remove(c)
+        if len(ids) != 1:
+            self.d_title.set_text("No session selected" if not ids else f"{len(ids)} sessions selected")
+            for v in self.d_fields.values():
+                v.set_text("")
+            for k, v in self.d_prompts:
+                k.hide()
+                v.hide()
+            self.d_empty.set_text("Click a session to see its details.\nCtrl+click or "
+                                  "Shift+click to pick several." if not ids else
+                                  "Open, phone, move and Bin act on all of them.")
+            self.d_empty.show()
+            self.d_open.set_sensitive(bool(ids))
+            self.d_sum.hide()
+            return
+        s = self.by_id.get(ids[0])
+        if not s:
+            return
+        self.d_empty.hide()
+        lv = self.live.get(s["id"])
+        self.d_title.set_text(s["title"])
+        if lv:
+            word = {"busy": "working", "shell": "working", "idle": "idle",
+                    "waiting": "needs you"}.get(lv["status"], lv["status"] or "running")
+            self.d_pills.pack_start(self._pill(f"● open · {word}",
+                                               "sb-warn" if word == "needs you" else "sb-open"),
+                                    False, False, 0)
+            if lv["remote"]:
+                self.d_pills.pack_start(self._pill("📱 on your phone", "sb-phone"), False, False, 0)
+            elif not lv.get("tmux"):
+                self.d_pills.pack_start(self._pill("plain tab: type /remote-control", "sb-warn"),
+                                        False, False, 0)
+        else:
+            self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
+        if s.get("cwd") and not os.path.isdir(s["cwd"]):
+            self.d_pills.pack_start(self._pill("⚠ folder not found", "sb-warn"), False, False, 0)
+        self.d_pills.show_all()
+        self.d_fields["Folder"].set_text(short_dir(s["cwd"]))
+        self.d_fields["Last active"].set_text(
+            f"{ago(s['mtime'])}  ·  {time.strftime('%a %d %b %Y, %H:%M', time.localtime(s['mtime']))}")
+        try:
+            from . import search as srch
+            u = srch.usage_by_session().get(s["id"])
+        except Exception:
+            u = None
+        self.d_fields["Size"].set_text(size_h(s["size"]) + (
+            f"  ·  {u[1] / 1e3:,.0f}k tokens written" if u else ""))
+        self.d_fields["Session ID"].set_text(s["id"])
+        texts = (s.get("first_prompt", ""), s.get("last_prompt", ""))
+        for (k, v), t in zip(self.d_prompts, texts):
+            v.set_text(t[:600] or "—")
+            k.show()
+            v.show()
+        self.d_open.get_child().get_children()[-1].set_label("Show window" if lv else "Open")
+        self.d_open.set_sensitive(True)
+        self.d_sum.show()
+        if getattr(self, "_sum_shown", None) != (s["id"], s["size"]) or self._sum_want == s["id"]:
+            self._sum_shown = (s["id"], s["size"])
+            busy = self._sum_running and getattr(self, "_sum_doing", None) == s["id"]
+            self.render_summary(s, busy=busy)
+            rec, stale = cached_summary(s)
+            if stale and self.auto_sum.get_active() and not busy:
+                self.request_summary(s["id"])
+
+    # ---- summary (local model) ---------------------------------------------------------
+
+    def render_summary(self, s, busy=False, error=None):
+        for c in self.d_sum.get_children():
+            self.d_sum.remove(c)
+        rec, stale = cached_summary(s)
+        head = Gtk.Box(spacing=8)
+        k = Gtk.Label(label="✨ SUMMARY", xalign=0)
+        k.get_style_context().add_class("sb-key")
+        head.pack_start(k, False, False, 0)
+        if rec and not busy:
+            st = rec["summary"].get("status", "")
+            cls = {"finished": "sb-open", "in progress": "sb-phone"}.get(st, "sb-warn")
+            head.pack_start(self._pill(st, cls), False, False, 0)
+        self.d_sum.pack_start(head, False, False, 0)
+
+        def para(text, cls=None, small=False):
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            l.set_max_width_chars(36)
+            l.set_selectable(True)
+            l.set_markup(f"<small>{_esc(text)}</small>" if small else _esc(text))
+            if cls:
+                l.get_style_context().add_class(cls)
+            self.d_sum.pack_start(l, False, False, 0)
+            return l
+
+        if busy:
+            row = Gtk.Box(spacing=8)
+            sp = Gtk.Spinner()
+            sp.start()
+            row.pack_start(sp, False, False, 0)
+            row.pack_start(Gtk.Label(label="Asking your local model…", xalign=0), False, False, 0)
+            self.d_sum.pack_start(row, False, False, 0)
+            para("This can take a minute if the model is busy with other work.", "sb-dim", True)
+        elif rec:
+            sm = rec["summary"]
+            para(sm.get("about", ""))
+            for title, key in (("Done", "done"), ("Still to do", "outstanding"),
+                               ("Waiting on you", "waiting_on_you")):
+                items = real_items(sm.get(key))
+                if items:
+                    t = Gtk.Label(label=title.upper(), xalign=0, margin_top=4)
+                    t.get_style_context().add_class("sb-key")
+                    self.d_sum.pack_start(t, False, False, 0)
+                    para("\n".join(f"• {x}" for x in items))
+            foot = Gtk.Box(spacing=8, margin_top=4)
+            note = f"{rec.get('model', 'local model')} · {ago(rec['made_at'])}"
+            if stale:
+                note += " · the session has moved on since"
+            fl = Gtk.Label(xalign=0)
+            fl.set_markup(f"<small>{_esc(note)}</small>")
+            fl.get_style_context().add_class("sb-dim")
+            fl.set_line_wrap(True)
+            fl.set_max_width_chars(28)
+            foot.pack_start(fl, True, True, 0)
+            foot.pack_end(self._btn("Again", "view-refresh-symbolic", "Summarise again now",
+                                    lambda: self.request_summary(s["id"], now=True)),
+                          False, False, 0)
+            self.d_sum.pack_start(foot, False, False, 0)
+        else:
+            if error:
+                para(f"Couldn't summarise: {error}", "sb-dim", True)
+            self.d_sum.pack_start(self._btn("Summarise with your local model", "starred-symbolic",
+                                            "Your own model reads this conversation; nothing "
+                                            "leaves the machine",
+                                            lambda: self.request_summary(s["id"], now=True)),
+                                  False, False, 0)
+        self.d_sum.show_all()
+
+    def on_summarise_all(self):
+        todo = [s for s in self.sessions if s["size"] >= SMALL and cached_summary(s)[1]]
+        if not todo:
+            self.say("Every session already has an up-to-date summary.")
+            return
+        mins = max(1, round(len(todo) * 12 / 60))
+        if not self.confirm(f"Summarise and sort <b>{len(todo)}</b> sessions with your local "
+                            f"model?\n\nAbout {mins} minutes. It pauses whenever the graphics "
+                            "card is busy (a game, say), and you can keep using the app.", "Start"):
+            return
+        from .watch import gpu_busy
+        self.say(f"✨ summarising {len(todo)} sessions in the background…")
+
+        def work():
+            done = 0
+            for s in todo:
+                while gpu_busy():
+                    time.sleep(30)
+                ok, rec = summarise(s)
+                done += ok
+                if done % 10 == 0 and ok:
+                    GLib.idle_add(self.say, f"  ✨ {done} of {len(todo)} done")
+                    GLib.idle_add(self.refresh_groups)
+            GLib.idle_add(self.say, f"✨ finished: {done} of {len(todo)} summarised and sorted")
+            GLib.idle_add(self.refresh_groups)
+        threading.Thread(target=work, daemon=True).start()
+
+    def request_summary(self, sid, now=False):
+        """Ask for a summary of one session. Waits 1.5 s first (unless now), so
+        clicking down the list doesn't queue a summary for every row."""
+        self._sum_want = sid
+        if self._sum_timer:
+            GLib.source_remove(self._sum_timer)
+        self._sum_timer = GLib.timeout_add(100 if now else 1500, self._sum_kick)
+
+    def _sum_kick(self):
+        self._sum_timer = None
+        if self._sum_running or not self._sum_want:
+            return False       # the running worker picks up the newest request next
+        self._sum_running = True
+
+        def work():
+            while self._sum_want:
+                sid, self._sum_want = self._sum_want, None
+                s = self.by_id.get(sid)
+                if not s:
+                    continue
+                self._sum_doing = sid
+                GLib.idle_add(self._sum_update, sid, True, None)
+                ok, rec = summarise(s)
+                self._sum_doing = None
+                GLib.idle_add(self._sum_update, sid, False, None if ok else rec)
+                GLib.idle_add(self.say, f"  ✨ {s['title'][:50]} — "
+                              + (f"summarised in {rec['seconds']} s" if ok else f"no summary: {rec}"))
+            self._sum_running = False
+            if self._sum_want:                      # arrived while finishing
+                GLib.idle_add(self._sum_kick)
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def _sum_update(self, sid, busy, error):
+        if self.selected_ids() == [sid] and sid in self.by_id:
+            s = self.by_id[sid]
+            self._sum_shown = (sid, s["size"])
+            self.render_summary(s, busy=busy, error=error)
+
+    def copy_resume(self):
+        ids = self.selected_ids()
+        if len(ids) != 1 or ids[0] not in self.by_id:
+            self.say("Select one session to copy its resume command.")
+            return
+        s = self.by_id[ids[0]]
+        cmd = f"cd {shlex.quote(s['cwd'])} && claude --resume {shlex.quote(s['id'])}"
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(cmd, -1)
+        cb.store()
+        self.say(f"📋 copied: {cmd}")
+
+    # ---- opening ---------------------------------------------------------------------
+
+    def launch(self, ids):
+        ids = [i for i in ids if i in self.by_id and i not in self.live]
+        if not ids:
+            self.say("Nothing to open (already open, or nothing selected).")
+            return
+        self.say(f"Opening {len(ids)} session{'s' if len(ids) != 1 else ''}, each with "
+                 "Remote Control…")
+
+        def work():
+            for i in ids:
+                s = self.by_id[i]
+                ok, msg = open_session(s)
+                GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:60]} — {msg}")
+                time.sleep(0.8)           # one at a time, so windows open in order
+            GLib.idle_add(self.say, "Done. They appear in the Claude app under Code "
+                                    "within a few seconds.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def raise_one(self, sid):
+        lv = live_sessions().get(sid)
+        if not lv:
+            self.launch([sid])
+            return
+        ok, msg = focus_session(self.by_id.get(sid, {"title": ""}), lv)
+        self.say(f"  {'🪟' if ok else '❌'} {self.by_id.get(sid, {}).get('title', sid)[:60]} — {msg}")
+
+    def on_open(self):
+        ids = self.selected_ids()
+        if len(ids) == 1 and ids[0] in self.live:
+            self.raise_one(ids[0])
+            return
+        self.launch(ids)
+
+    def on_double_click(self, view, path, _col):
+        sid = self.sort[path][C_ID]
+        if sid in live_sessions():
+            self.raise_one(sid)
+            return
+        self.launch([sid])
+
+    def on_remote(self, on):
+        ids = [i for i in self.selected_ids() if i in self.live]
+        if not ids:
+            self.say("Select one or more OPEN sessions (● open) first.")
+            return
+        self.say(f"Switching the phone connection {'on' if on else 'off'} for "
+                 f"{len(ids)} session{'s' if len(ids) != 1 else ''}…")
+
+        def work():
+            for i in ids:
+                ok, msg = set_remote(i, on)
+                t = self.by_id.get(i, {}).get("title", i[:8])
+                GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {t[:60]} — {msg}")
+            GLib.idle_add(self.tick)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_move(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        open_ = [i for i in ids if i in self.live]
+        ids = [i for i in ids if i not in self.live]
+        if open_:
+            self.say(f"Skipping {len(open_)} open session(s): close them first.")
+        if not ids:
+            self.say("Select one or more closed sessions to move.")
+            return
+        d = Gtk.FileChooserDialog(title="Move to which folder?", transient_for=self,
+                                  action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Choose this folder", Gtk.ResponseType.OK)
+        d.set_current_folder(self.by_id[ids[0]].get("cwd") or HOME)
+        target = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if not target:
+            return
+        listing = "\n".join(f"  • {_esc(self.by_id[i]['title'][:70])}" for i in ids[:12])
+        if not self.confirm(
+                f"Move {len(ids)} session{'s' if len(ids) != 1 else ''} to "
+                f"<b>{_esc(short_dir(target))}</b>?\n\n{listing}\n\n"
+                "They will open in that folder from now on, and appear in /resume "
+                "there. Your own files are not moved. You can move them back the same "
+                "way.", "Move"):
+            return
+        live = live_sessions()
+        for i in ids:
+            ok, msg = rehome(self.by_id[i], target, live)
+            self.say(f"  {'📁' if ok else '❌'} {self.by_id[i]['title'][:60]} — {msg}")
+        self.reload()
+
+    # ---- keys --------------------------------------------------------------------------
+
+    def on_window_key(self, _w, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        k = ev.keyval
+        if k == Gdk.KEY_F11:
+            self.toggle_fullscreen()
+            return True
+        if k == Gdk.KEY_Escape and self.fullscreened and not self.searchbar.get_search_mode():
+            self.unfullscreen()
+            return True
+        if ctrl and k in (Gdk.KEY_f, Gdk.KEY_F):
+            self.search_btn.set_active(True)
+            self.search.grab_focus()
+            return True
+        if ctrl and k in (Gdk.KEY_r, Gdk.KEY_R):
+            self.reload()
+            return True
+        if ctrl and k in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.save_ui()
+            self.destroy()
+            return True
+        return self.searchbar.handle_event(ev) if not self.search.has_focus() and \
+            not ctrl and ev.string and ev.string.isprintable() and \
+            k not in (Gdk.KEY_Return, Gdk.KEY_Delete) else False
+
+    def on_list_click(self, view, ev):
+        if ev.button != 3:
+            return False
+        hit = view.get_path_at_pos(int(ev.x), int(ev.y))
+        if hit:
+            sel = view.get_selection()
+            if not sel.path_is_selected(hit[0]):
+                sel.unselect_all()
+                sel.select_path(hit[0])
+        self.context_menu().popup_at_pointer(ev)
+        return True
+
+    def context_menu(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        m = Gtk.Menu()
+
+        def add(label, cb, sensitive=True, menu=m):
+            it = Gtk.MenuItem(label=label)
+            it.connect("activate", lambda *_: cb())
+            it.set_sensitive(sensitive)
+            menu.append(it)
+            return it
+        one = len(ids) == 1
+        open_ = one and ids[0] in self.live
+        add("Show window" if open_ else "Open", self.on_open, bool(ids))
+        add("📖 Read conversation   Space", self.on_read, one)
+        add("Rename…   F2", self.on_rename, one)
+        allfav = ids and all(self.by_id[i]["fav"] for i in ids)
+        add("Remove from favourites" if allfav else "⭐ Add to favourites   Ctrl+D",
+            self.on_fav, bool(ids))
+        gi_ = Gtk.MenuItem(label="Group")
+        sub = Gtk.Menu()
+        add("Let the local model choose", lambda: self.on_group(None), menu=sub)
+        sub.append(Gtk.SeparatorMenuItem())
+        for g in GROUPS:
+            add(g, lambda g=g: self.on_group(g), menu=sub)
+        gi_.set_submenu(sub)
+        gi_.set_sensitive(bool(ids))
+        m.append(gi_)
+        allarch = ids and all(self.by_id[i]["archived"] for i in ids)
+        add("Unarchive" if allarch else "🗄 Archive (hide)", self.on_archive, bool(ids))
+        m.append(Gtk.SeparatorMenuItem())
+        add("Fork (open a copy to try another direction)", self.on_fork, one)
+        add("Export to Markdown…", self.on_export, one)
+        add("Copy resume command", self.copy_resume, one)
+        add("Move to folder…", self.on_move, bool(ids))
+        add("Move to Bin   Delete", self.on_bin, bool(ids))
+        m.show_all()
+        return m
+
+    def _apply(self, ids, fn, msg):
+        update_state(fn)
+        self.say(msg)
+        self.reload()
+
+    def on_read(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            self.say("Select one session to read.")
+            return
+        from .reader import Reader
+        s = self.by_id[ids[0]]
+        q = self.search.get_text().strip() if self.hits else ""
+        r = Reader(self, s, on_open=lambda: (self.raise_one(s["id"]) if s["id"] in live_sessions()
+                                             else self.launch([s["id"]])), say=self.say, find=q)
+        r.show_all()
+
+    def on_export(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        from .reader import Reader
+        r = Reader(self, self.by_id[ids[0]], say=self.say)
+        r.export()
+        r.destroy()
+
+    def on_fork(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        s = self.by_id[ids[0]]
+        if not self.confirm(f"Open a <b>copy</b> of “{_esc(s['title'][:60])}”?\n\nThe copy "
+                            "remembers everything so far, but from here on it's a separate "
+                            "session: the original stays exactly as it is.", "Fork"):
+            return
+        ok, msg = open_session(s, fork=True)
+        self.say(f"  🍴 fork of {s['title'][:50]} — {msg}")
+
+    def on_rename(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        s = self.by_id[ids[0]]
+        d = Gtk.Dialog(title="Rename", transient_for=self, modal=True, use_header_bar=True)
+        e = Gtk.Entry(text=s["title"], activates_default=True, width_chars=50, margin=14)
+        d.get_content_area().add(e)
+        d.add_button("Use Claude's name", 2)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        ok = d.add_button("Rename", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        d.show_all()
+        r = d.run()
+        new = e.get_text().strip()
+        d.destroy()
+        sid = s["id"]
+        if r == Gtk.ResponseType.OK and new:
+            self._apply(ids, lambda st: st["names"].__setitem__(sid, new), f"  ✏ renamed to: {new}")
+        elif r == 2:
+            self._apply(ids, lambda st: st["names"].pop(sid, None),
+                        f"  ✏ back to Claude's name: {s['claude_title']}")
+
+    def on_fav(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if not ids:
+            return
+        on = not all(self.by_id[i]["fav"] for i in ids)
+
+        def fn(st):
+            f = set(st["fav"])
+            f.update(ids) if on else f.difference_update(ids)
+            st["fav"] = sorted(f)
+        self._apply(ids, fn, f"  ⭐ {'added to' if on else 'removed from'} favourites: {len(ids)}")
+
+    def on_archive(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if not ids:
+            return
+        on = not all(self.by_id[i]["archived"] for i in ids)
+
+        def fn(st):
+            a = set(st["archived"])
+            a.update(ids) if on else a.difference_update(ids)
+            st["archived"] = sorted(a)
+        self._apply(ids, fn, f"  🗄 {'archived' if on else 'unarchived'}: {len(ids)}")
+
+    def on_group(self, g):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+
+        def fn(st):
+            for i in ids:
+                if g:
+                    st["group"][i] = g
+                else:
+                    st["group"].pop(i, None)
+        self._apply(ids, fn, f"  🏷 {len(ids)} moved to: {g or 'the local model’s choice'}")
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Delete:
+            self.on_bin()
+            return True
+        if ev.keyval == Gdk.KEY_F2:
+            self.on_rename()
+            return True
+        if ev.keyval == Gdk.KEY_space:
+            self.on_read()
+            return True
+        if ev.state & Gdk.ModifierType.CONTROL_MASK and ev.keyval in (Gdk.KEY_d, Gdk.KEY_D):
+            self.on_fav()
+            return True
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.on_open()
+            return True
+        return False
+
+    def confirm(self, text, ok_label, destructive=False):
+        d = Gtk.MessageDialog(transient_for=self, modal=True,
+                              message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE)
+        d.set_markup(text)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        b = d.add_button(ok_label, Gtk.ResponseType.OK)
+        b.get_style_context().add_class("destructive-action" if destructive else "suggested-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        go = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        return go
+
+    # ---- the Bin ---------------------------------------------------------------------
+
+    def on_bin(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        open_ = [i for i in ids if i in self.live]
+        ids = [i for i in ids if i not in self.live]
+        if open_:
+            self.say(f"Skipping {len(open_)} open session(s): close them first.")
+        if not ids:
+            self.say("Nothing to bin. (Open sessions can't be binned: close them first.)")
+            return
+        listing = "\n".join(f"  • {_esc(self.by_id[i]['title'][:70])}" for i in ids[:12])
+        if len(ids) > 12:
+            listing += f"\n  …and {len(ids) - 12} more"
+        if not self.confirm(f"Move {len(ids)} session{'s' if len(ids) != 1 else ''} to the "
+                            f"Bin?\n\n{listing}\n\nYou can restore them for {BIN_DAYS} days. "
+                            "After that they are deleted for good.", "Move to Bin", True):
+            return
+        live = live_sessions()
+        for i in ids:
+            ok, msg = move_to_bin(self.by_id[i], live)
+            self.say(f"  {'🗑' if ok else '❌'} {self.by_id[i]['title'][:60]} — {msg}")
+        self.reload()
+
+    def show_bin(self):
+        d = Gtk.Dialog(title="Bin", transient_for=self, modal=True, use_header_bar=True)
+        d.set_default_size(960, 520)
+        area = d.get_content_area()
+        lbl = Gtk.Label(xalign=0, margin=12)
+        lbl.set_markup(f"<small>Sessions here are deleted for good {BIN_DAYS} days after they "
+                       "were binned (checked whenever this tool runs).</small>")
+        lbl.get_style_context().add_class("sb-dim")
+        area.pack_start(lbl, False, False, 0)
+        # id, title, folder, binned, days left, size  +  numbers to sort by
+        store = Gtk.ListStore(str, str, str, str, str, str, float, float, float)
+        bsort = Gtk.TreeModelSort(model=store)
+        bsort.set_sort_func(1, _text_sort(1), None)
+        bsort.set_sort_func(2, _text_sort(2), None)
+        bsort.set_sort_column_id(6, Gtk.SortType.DESCENDING)    # newest binned first
+        view = Gtk.TreeView(model=bsort)
+        view.set_rubber_banding(True)
+        view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        for i, (name, sort_i) in enumerate([("Session", 1), ("Folder", 2), ("Binned", 6),
+                                            ("Days left", 7), ("Size", 8)]):
+            cell = Gtk.CellRendererText(ypad=6, xpad=6)
+            if i < 2:
+                cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+            col = Gtk.TreeViewColumn(name, cell, text=i + 1)
+            col.set_sort_column_id(sort_i)
+            col.set_clickable(True)
+            col.set_resizable(True)
+            col.set_expand(i == 0)
+            col.set_min_width(300 if i == 0 else 90)
+            view.append_column(col)
+        sw = Gtk.ScrolledWindow()
+        sw.add(view)
+        area.pack_start(sw, True, True, 0)
+
+        def fill():
+            store.clear()
+            for it in bin_items():
+                store.append([it["id"], it["title"], short_dir(it.get("cwd", "")),
+                              time.strftime("%d %b %H:%M", time.localtime(it["deleted_at"])),
+                              f"{it['days_left']:.0f}", size_h(it["size"]),
+                              float(it["deleted_at"]), float(it["days_left"]),
+                              float(it["size"])])
+            d.get_header_bar().set_subtitle(f"{len(store)} session(s)")
+
+        def picked():
+            model, paths = view.get_selection().get_selected_rows()
+            return [model[p][0] for p in paths]
+
+        def do_restore(*_):
+            for sid in picked():
+                ok, msg = restore(sid)
+                self.say(f"  {'↩' if ok else '❌'} {sid[:8]} — {msg}")
+            fill()
+            self.reload()
+
+        def do_delete(ids):
+            if not ids:
+                return
+            names = {r[0]: r[1] for r in store}
+            listing = "\n".join(f"  • {_esc(names.get(i, i)[:70])}" for i in ids[:15])
+            if len(ids) > 15:
+                listing += f"\n  …and {len(ids) - 15} more"
+            if not self.confirm(f"Delete {len(ids)} session{'s' if len(ids) != 1 else ''} "
+                                f"<b>for good</b>?\n\n{listing}\n\nThis cannot be undone.",
+                                "Delete for good", True):
+                return
+            for sid in ids:
+                ok, msg = delete_forever(sid)
+                self.say(f"  {'✖' if ok else '❌'} {sid[:8]} — {msg}")
+            fill()
+            self.update_summary()
+
+        hb = d.get_header_bar()
+        b = self._btn("Restore", "edit-undo-symbolic", "Put the selected sessions back",
+                      do_restore, "suggested-action")
+        hb.pack_start(b)
+        b = self._btn("Delete for good", None, "", lambda: do_delete(picked()),
+                      "destructive-action")
+        hb.pack_end(b)
+        b = self._btn("Empty Bin", None, "", lambda: do_delete([r[0] for r in store]))
+        hb.pack_end(b)
+        fill()
+        d.show_all()
+
+    def on_reopen(self):
+        ids, how = before_reboot(self.sessions)
+        if not ids:
+            self.say("No record of sessions open before the reboot.")
+            return
+        self.say(f"Reopening — {how}")
+        self.launch(ids)
+
+    # ---- pause & reboot ------------------------------------------------------------------
+
+    def build_pause_dialog(self, plan):
+        d = Gtk.Dialog(title="Pause & reboot", transient_for=self, modal=True,
+                       use_header_bar=True)
+        d.set_default_size(640, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+        d.get_content_area().add(box)
+        head = Gtk.Label(xalign=0)
+        head.set_line_wrap(True)
+        head.set_markup(f"<big><b>Pause {len(plan)} session{'s' if len(plan) != 1 else ''}, "
+                        "reboot, then reopen them after you log in?</b></big>")
+        box.pack_start(head, False, False, 0)
+
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.get_style_context().add_class("frame")
+        busy = []
+        for p in plan:
+            row = Gtk.Box(spacing=8, margin=8)
+            row.pack_start(Gtk.Label(label=p["title"][:60], xalign=0), True, True, 0)
+            if p["status"] == "busy":
+                busy.append(p)
+                row.pack_end(self._pill("busy", "sb-warn"), False, False, 0)
+            if p["scratch"] >= SCRATCH_WARN:
+                row.pack_end(self._pill(f"{size_h(p['scratch'])} in /tmp", "sb-warn"),
+                             False, False, 0)
+            if p["remote"]:
+                row.pack_end(self._pill("📱", "sb-phone"), False, False, 0)
+            lst.add(row)
+        box.pack_start(lst, False, False, 0)
+
+        notes = ["Each session is closed cleanly (Claude saves every message as it goes), "
+                 "then reopened in its own window with the phone connection on.",
+                 "Sessions on external drives reopen once the drive is mounted "
+                 "(it waits up to 3 minutes)."]
+        if any(p["scratch"] >= SCRATCH_WARN for p in plan):
+            notes.append("<b>⚠ /tmp is wiped by every reboot.</b> The sessions marked "
+                         "\"in /tmp\" have scratch files there: ask them to save anything "
+                         "important first.")
+        notes.append("Other programs close as in any reboot: save your work first.")
+        if can_reboot() != "yes":
+            notes.append("Someone else is logged in (maybe over SSH), so your desktop will "
+                         "show its own restart dialog to confirm.")
+        n = Gtk.Label(xalign=0)
+        n.set_line_wrap(True)
+        n.set_markup("<small>" + "\n\n".join(f"• {x}" for x in notes) + "</small>")
+        box.pack_start(n, False, False, 0)
+
+        self.p_wait = Gtk.CheckButton(label=f"Wait for the {len(busy)} busy session"
+                                      f"{'s' if len(busy) != 1 else ''} to finish first")
+        self.p_wait.set_active(True)
+        if busy:
+            box.pack_start(self.p_wait, False, False, 0)
+
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        go = d.add_button("Pause & reboot", Gtk.ResponseType.OK)
+        go.get_style_context().add_class("destructive-action")
+        return d, busy
+
+    def on_pause_reboot(self):
+        plan = pause_plan(self.sessions)
+        if not plan:
+            if self.confirm("No Claude sessions are open. Reboot anyway?", "Reboot", True):
+                self.say(do_reboot())
+            return
+        d, busy = self.build_pause_dialog(plan)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        wait = self.p_wait.get_active() and bool(busy)
+        d.destroy()
+        if not ok:
+            return
+        self.run_pause(plan, wait)
+
+    def run_pause(self, plan, wait):
+        """Progress window: wait for busy ones, close each, count down, reboot."""
+        prog = Gtk.Dialog(title="Pausing sessions", transient_for=self, modal=True,
+                          use_header_bar=True)
+        prog.set_default_size(560, 300)
+        lbl = Gtk.Label(xalign=0, margin=18)
+        lbl.set_line_wrap(True)
+        prog.get_content_area().pack_start(lbl, True, True, 0)
+        cancel = prog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        state = {"cancel": False, "closed": False}
+        prog.connect("response", lambda *_: state.update(cancel=True))
+        prog.show_all()
+
+        arm_reopen(plan)
+        self.say(f"⏸ Pause & reboot: {len(plan)} session(s) will reopen after login.")
+
+        def ui(text):
+            GLib.idle_add(lbl.set_markup, text)
+
+        def work():
+            if wait:
+                while not state["cancel"]:
+                    busy = [p for p in pause_plan(self.sessions) if p["status"] == "busy"]
+                    if not busy:
+                        break
+                    ui("<b>Waiting for busy sessions to finish…</b>\n\n" +
+                       "\n".join(f"  ◐ {_esc(p['title'][:60])}" for p in busy) +
+                       "\n\n<small>Cancel stops here: nothing has been closed.</small>")
+                    time.sleep(3)
+            if state["cancel"]:
+                disarm_reopen()
+                GLib.idle_add(self.say, "Cancelled before anything was closed.")
+                GLib.idle_add(prog.destroy)
+                return
+            lines = []
+            for p in pause_plan(self.sessions):
+                ok, msg = close_session(p)
+                lines.append(f"  {'✓' if ok else '•'} {_esc(p['title'][:50])} — {msg}")
+                ui("<b>Closing sessions…</b>\n\n" + "\n".join(lines))
+                GLib.idle_add(self.say, f"  ⏸ {p['title'][:60]} — {msg}")
+            state["closed"] = True
+            for n in range(5, 0, -1):
+                if state["cancel"]:
+                    GLib.idle_add(self.say, "Reboot cancelled. Sessions are closed; use "
+                                  "\"Reopen what was open before reboot\" to bring them back.")
+                    disarm_reopen()
+                    GLib.idle_add(prog.destroy)
+                    GLib.idle_add(self.reload)
+                    return
+                ui("<b>All paused.</b>\n\n" + "\n".join(lines) +
+                   f"\n\n<big><b>Rebooting in {n}…</b></big>")
+                time.sleep(1)
+            GLib.idle_add(self.say, do_reboot())
+            ui("<b>Rebooting…</b> Your sessions reopen after you log in.")
+        threading.Thread(target=work, daemon=True).start()
+
+
+def main(view=None):
+    w = Sessions(view)
+    w.show_all()
+    Gtk.main()
