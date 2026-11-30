@@ -28,11 +28,23 @@ fi
 command -v claude >/dev/null || echo "Note: Claude Code ('claude') isn't on your PATH; Switchboard needs it to open sessions."
 
 mkdir -p "$APP" "$BIN" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
-rm -rf "$APP/switchboard" "$APP/bin"
-cp -r "$HERE/switchboard" "$HERE/bin" "$APP/"
+rm -rf "$APP/switchboard" "$APP/bin" "$APP/data"
+cp -r "$HERE/switchboard" "$HERE/bin" "$HERE/data" "$APP/"
 find "$APP" -name __pycache__ -prune -exec rm -rf {} +
 ln -sf "$APP/bin/switchboard" "$BIN/switchboard"
 cp "$HERE/data/switchboard.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/switchboard.svg"
+# Picture versions too, for docks and panels that prefer them over SVG
+python3 - "$HERE/data/switchboard.svg" "$HOME/.local/share/icons/hicolor" <<'PY' || true
+import sys, os, gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+for n in (16, 24, 32, 48, 64, 128, 256):
+    d = os.path.join(sys.argv[2], f"{n}x{n}", "apps")
+    os.makedirs(d, exist_ok=True)
+    GdkPixbuf.Pixbuf.new_from_file_at_size(sys.argv[1], n, n).savev(
+        os.path.join(d, "switchboard.png"), "png", [], [])
+PY
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 cat > "$HOME/.local/share/applications/switchboard.desktop" <<DESK
 [Desktop Entry]
 Type=Application
@@ -43,6 +55,7 @@ Icon=switchboard
 Terminal=false
 Categories=Development;
 Keywords=claude;session;resume;remote;agent;ai;
+StartupWMClass=switchboard
 DESK
 
 if [ $HELPER = 1 ]; then

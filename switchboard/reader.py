@@ -40,7 +40,12 @@ def _hex(rgba):
     return "#%02x%02x%02x" % (int(rgba.red * 255), int(rgba.green * 255), int(rgba.blue * 255))
 
 
-def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea"):
+def _rgba(hexcol, a):
+    h = hexcol.lstrip("#")
+    return "rgba(%d,%d,%d,%s)" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
     md = _md()
     parts = []
     shown = entries
@@ -77,7 +82,7 @@ body {{ background:{bg}; color:{fg}; font: 15px/1.55 "Ubuntu", "Noto Sans", sans
 h1.t {{ font-size: 22px; margin: 4px 0 2px; }}
 .meta {{ opacity:.6; font-size: 13px; margin-bottom: 18px; }}
 .msg {{ border-radius: 12px; padding: 10px 14px; margin: 12px 0; }}
-.user {{ background: rgba(163,113,247,.16); border: 1px solid rgba(163,113,247,.35); margin-left: 8%; }}
+.user {{ background: {_rgba(accent, .16)}; border: 1px solid {_rgba(accent, .4)}; margin-left: 8%; }}
 .claude {{ background: rgba(127,127,127,.08); margin-right: 4%; }}
 .who {{ font-weight: 700; font-size: 12px; opacity: .75; margin-bottom: 4px; letter-spacing: .03em; }}
 .who span {{ font-weight: 400; opacity: .7; margin-left: 6px; }}
@@ -94,7 +99,7 @@ details.tool summary {{ cursor: pointer; white-space: nowrap; overflow: hidden; 
 details.tool[open] {{ opacity: 1; }}
 .res-h {{ font-size: 11px; opacity: .6; margin-top: 4px; }}
 .cut {{ text-align:center; opacity:.6; margin: 24px 0; font-style: italic; }}
-a {{ color: #c9a8ff; }}
+a {{ color: {accent}; }}
 </style></head><body>
 <h1 class="t">{title}</h1>
 <div class="meta">{html.escape(short_dir(s.get('cwd','')))} · last active {html.escape(ago(s['mtime']))} ·
@@ -109,7 +114,6 @@ class Reader(Gtk.Window):
         super().__init__(title=f"Read — {s['title']}")
         self.set_transient_for(None)
         self.set_default_size(1000, 900)
-        self.set_icon_name("utilities-terminal")
         self.s, self.say = s, (say or (lambda t: None))
 
         hb = Gtk.HeaderBar(show_close_button=True, title=s["title"][:70],
@@ -152,13 +156,17 @@ class Reader(Gtk.Window):
         okb, bg = ctx.lookup_color("theme_base_color")
         okf, fg = ctx.lookup_color("theme_text_color")
         self.bg, self.fg = (_hex(bg) if okb else "#2b2b2f"), (_hex(fg) if okf else "#e8e8ea")
+        self.accent = "#a371f7"
+        t = getattr(parent, "theme", None)
+        if t:
+            self.bg, self.fg, self.accent = t["bg"], t["fg"], t["accent"]
         self.web.load_html("<body style='background:%s;color:%s;font-family:sans-serif;"
                            "padding:30px'>Reading…</body>" % (self.bg, self.fg), "about:blank")
 
         def work():
             try:
                 ent = transcript(s["path"])
-                page = build_html(s, ent, self.bg, self.fg)
+                page = build_html(s, ent, self.bg, self.fg, self.accent)
             except Exception as e:
                 page = f"<body>Couldn't read this session: {html.escape(str(e))}</body>"
             GLib.idle_add(self.web.load_html, page, "about:blank")

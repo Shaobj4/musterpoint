@@ -30,6 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
+from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
 (C_ID, C_SEL, C_TITLE, C_DIR, C_WHEN, C_SIZE, C_STATUS, C_MTIME, C_BYTES,
@@ -88,16 +89,14 @@ class Sessions(Gtk.Window):
     def __init__(self, view=None):
         super().__init__(title="Switchboard")
         self._start_view = view
-        self.set_icon_name("utilities-terminal")
         self.sessions, self.live, self.by_id = [], {}, {}
         self.ui = _load_ui()
         self.fullscreened = False
         self._sum_want, self._sum_timer, self._sum_running = None, None, False
 
-        prov = Gtk.CssProvider()
-        prov.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._prov = None
+        self.theme = None
+        self.apply_theme(self.ui.get("theme", SYSTEM), refresh=False)
 
         self.set_default_size(self.ui.get("w", 1280), self.ui.get("h", 780))
         if self.ui.get("max"):
@@ -167,6 +166,41 @@ class Sessions(Gtk.Window):
         self.header.set_subtitle("Reading your conversations…")
         self.reload()
         GLib.timeout_add_seconds(5, self.tick)
+
+    def apply_theme(self, name, refresh=True):
+        """Repaint Switchboard in one of the built-in themes, or follow the desktop."""
+        global GREEN, PURPLE, AMBER
+        screen = Gdk.Screen.get_default()
+        if self._prov:
+            Gtk.StyleContext.remove_provider_for_screen(screen, self._prov)
+        t = THEMES.get(name)
+        self.theme = t
+        css = CSS
+        if t:
+            new = (t["green"], t["purple"], t["amber"])
+        elif self._light_theme():
+            # Colours picked for dark themes are faint on light ones: use deeper shades.
+            new = ("#1a7f37", "#6f42c1", "#9a6700")
+        else:
+            new = ("#56d364", "#c9a8ff", "#e3b341")
+        for old, n in zip((b"#56d364", b"#c9a8ff", b"#e3b341"), new):
+            css = css.replace(old, n.encode())
+        GREEN, PURPLE, AMBER = new
+        if t:
+            css = css.replace(b"#a371f7", t["accent"].encode())   # cards follow the theme
+            css += theme_css(t).encode()
+        self._prov = Gtk.CssProvider()
+        self._prov.load_from_data(css)
+        Gtk.StyleContext.add_provider_for_screen(screen, self._prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        if refresh and self.sessions:
+            self.loaded(self.sessions)                  # re-colour status words
+            self._nav_sig = None
+            self.rebuild_nav()
+
+    def _light_theme(self):
+        ok, c = self.get_style_context().lookup_color("theme_bg_color")
+        return ok and (0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) > 0.6
 
     # ---- building the window -----------------------------------------------------
 
@@ -241,6 +275,17 @@ class Sessions(Gtk.Window):
         item("Refresh   (Ctrl+R)", self.reload)
         item("Full screen   (F11)", self.toggle_fullscreen)
         item("Summarise and sort every session…", self.on_summarise_all)
+        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        trow = Gtk.Box(spacing=8)
+        trow.pack_start(Gtk.Label(label="Theme"), False, False, 0)
+        self.theme_box = Gtk.ComboBoxText()
+        for n in [SYSTEM] + list(THEMES):
+            self.theme_box.append(n, n)
+        self.theme_box.set_active_id(self.ui.get("theme", SYSTEM)
+                                     if self.ui.get("theme", SYSTEM) in THEMES else SYSTEM)
+        self.theme_box.connect("changed", self.on_theme)
+        trow.pack_start(self.theme_box, True, True, 0)
+        box.pack_start(trow, False, False, 4)
         box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
         self.show_small = Gtk.CheckButton(label="Show tiny test sessions")
         self.show_small.set_active(self.ui.get("small", False))
@@ -802,7 +847,8 @@ class Sessions(Gtk.Window):
                   sidew=max(300, getattr(self, "_sidew", 440)),
                   logh=max(60, getattr(self, "_logh", 140)), small=self.show_small.get_active(),
                   side=self.show_side.get_active(), log=self.show_log.get_active(),
-                  autosum=self.auto_sum.get_active(), view=getattr(self, "view_key", "all"))
+                  autosum=self.auto_sum.get_active(), view=getattr(self, "view_key", "all"),
+                  theme=self.ui.get("theme", SYSTEM))
         self.ui = ui
         try:
             os.makedirs(STATE, exist_ok=True)
@@ -834,6 +880,13 @@ class Sessions(Gtk.Window):
     def on_quit(self, *_):
         self.save_ui()
         return False
+
+    def on_theme(self, combo):
+        name = combo.get_active_id() or SYSTEM
+        self.apply_theme(name)
+        self.ui["theme"] = name
+        self.save_ui()
+        self.say(f"🎨 theme: {name}")
 
     def toggle_fullscreen(self):
         self.unfullscreen() if self.fullscreened else self.fullscreen()
@@ -1840,7 +1893,19 @@ class Sessions(Gtk.Window):
         threading.Thread(target=work, daemon=True).start()
 
 
+def set_app_identity():
+    """Name and icon for every Switchboard window, so the taskbar, Alt+Tab and the
+    menu all show the Switchboard icon (not a generic terminal)."""
+    GLib.set_prgname("switchboard")
+    GLib.set_application_name("Switchboard")
+    if Gtk.IconTheme.get_default().has_icon("switchboard"):
+        Gtk.Window.set_default_icon_name("switchboard")
+    elif os.path.exists(ICON_FILE):
+        Gtk.Window.set_default_icon_from_file(ICON_FILE)
+
+
 def main(view=None):
+    set_app_identity()
     w = Sessions(view)
     w.show_all()
     Gtk.main()

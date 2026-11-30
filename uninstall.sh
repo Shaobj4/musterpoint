@@ -7,6 +7,7 @@ set -euo pipefail
 rm -rf "$HOME/.local/share/switchboard/app"
 rm -f "$HOME/.local/bin/switchboard" "$HOME/.local/share/applications/switchboard.desktop" \
       "$HOME/.local/share/icons/hicolor/scalable/apps/switchboard.svg" \
+      "$HOME"/.local/share/icons/hicolor/*x*/apps/switchboard.png \
       "$HOME/.config/autostart/switchboard-helper.desktop" "$HOME/.config/autostart/switchboard-reopen.desktop"
 if [ "${1:-}" = "--all" ]; then
   echo "Sessions in Switchboard's Bin will be deleted for good. Type yes to continue:"

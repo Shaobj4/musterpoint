@@ -45,6 +45,9 @@ on the shoulder when a session needs you.
   reboot**: close everything cleanly, reboot, and reopen it all after you log in.
 - **Usage**: tokens written and read per day and per session, counted from your own
   session files.
+- **21 themes** from the most popular editor themes (GitHub, One Dark, Dracula,
+  Catppuccin, Tokyo Night, Nord, Gruvbox, Solarized, Monokai, Rosé Pine, Everforest,
+  Kanagawa, Night Owl, Ayu, Synthwave '84, High Contrast…), or follow your desktop.
 
 | Needs you | Today |
 |---|---|
@@ -53,6 +56,8 @@ on the shoulder when a session needs you.
 | ![Search](docs/screenshots/search.png) | ![Usage](docs/screenshots/usage.png) |
 
 ![Reader](docs/screenshots/reader.png)
+
+![Themes](docs/screenshots/themes.png)
 
 ## Requirements
 
@@ -116,6 +121,8 @@ minutes: set `own_server_bin` and `own_server_model`.
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
 ## Keyboard
+
+Themes: ☰ menu → Theme.
 
 Enter open/show · Space read · F2 rename · Ctrl+D favourite · Delete → Bin ·
 Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything else.

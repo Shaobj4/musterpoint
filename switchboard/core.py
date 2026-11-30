@@ -59,6 +59,10 @@ HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folde
 OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
 PREV_SET = os.path.join(STATE, "prev-boot-open.json")  # what was open before this boot
 CLAUDE = shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
+# Switchboard's icon: the installed theme icon if present, else the file shipped with it
+ICON_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                         "data", "switchboard.svg")
+ICON = ICON_FILE if os.path.exists(ICON_FILE) else "switchboard"
 # How to start Switchboard itself (for autostart entries and relaunching)
 SELF = (os.environ.get("SWITCHBOARD_BIN") or shutil.which("switchboard")
         or os.path.join(HOME, ".local", "bin", "switchboard"))
@@ -1281,7 +1285,7 @@ Type=Application
 Name=Switchboard — reopen after reboot
 Comment=Reopens Claude sessions paused by "Pause & reboot". Does nothing otherwise.
 Exec="{SELF}" --autoreopen
-Icon=utilities-terminal
+Icon=switchboard
 Terminal=false
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
@@ -1425,7 +1429,7 @@ def autoreopen(dry=False, wait_secs=180):
     if not dry:
         disarm_reopen()
         failed = [r for r in report if r.startswith("✗")]
-        subprocess.run(["notify-send", "-i", "utilities-terminal", "Switchboard",
+        subprocess.run(["notify-send", "-i", ICON, "Switchboard",
                         f"Reopened {len(report) - len(failed)} of {len(report)} sessions"
                         + (f"; {len(failed)} could not open" if failed else "")])
         if failed:   # show the window so the banner offers the rest

@@ -71,7 +71,7 @@ def notify(title, body, s, lv, urgent=False):
     print(time.strftime("%H:%M:%S"), "alert:", title, "|", body, flush=True)
 
     def run():
-        cmd = ["notify-send", "-a", "Switchboard", "-i", "utilities-terminal",
+        cmd = ["notify-send", "-a", "Switchboard", "-i", ICON,
                "-A", "show=Show"]
         if urgent:
             cmd += ["-u", "critical"]
