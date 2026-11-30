@@ -37,6 +37,9 @@ DEFAULTS = {
     "own_server_bin": "",
     "own_server_model": "",
     "own_server_port": 8091,
+    # Where that own server runs: "gpu" (fast, uses graphics memory) or "cpu" (slower,
+    # uses normal memory only, so other programs keep the graphics card).
+    "own_server_device": "gpu",
     # Terminal to open sessions in: auto, gnome-terminal, konsole, xfce4-terminal,
     # kitty, alacritty, wezterm, tilix, mate-terminal, x-terminal-emulator.
     "terminal": "auto",

@@ -1032,6 +1032,7 @@ except (TypeError, ValueError):
 OWN_URL = f"http://127.0.0.1:{OWN_PORT}"
 OWN_BIN = os.path.expanduser(CFG.get("own_server_bin") or "")
 OWN_MODEL = os.path.expanduser(CFG.get("own_server_model") or "")
+OWN_DEVICE = "cpu" if str(CFG.get("own_server_device", "gpu")).lower() == "cpu" else "gpu"
 OWN_PID = os.path.join(STATE, "llm.pid")
 OWN_USED = os.path.join(STATE, "llm.last-used")
 OWN_IDLE = 600
@@ -1145,12 +1146,17 @@ def ensure_llm(wait=120):
         open(OWN_USED, "w").close()
         return OWN_URL, name
     log = open(os.path.join(STATE, "llm.log"), "ab")
-    p = subprocess.Popen([OWN_BIN, "-m", OWN_MODEL, "--host", "127.0.0.1", "--port", str(OWN_PORT),
-                          # no -ngl: llama.cpp fits as many layers as the graphics
-                          # card has room for and runs the rest on the processor
-                          "-c", "12288", "-fa", "on", "--jinja",
-                          "--reasoning-budget", "0", "--threads", str(max(2, (os.cpu_count() or 4) // 2))],
-                         stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    args = [OWN_BIN, "-m", OWN_MODEL, "--host", "127.0.0.1", "--port", str(OWN_PORT),
+            "-c", "12288", "-fa", "on", "--jinja", "--reasoning-budget", "0",
+            "--threads", str(max(2, (os.cpu_count() or 4) // 2))]
+    env = dict(os.environ)
+    if OWN_DEVICE == "cpu":
+        # Normal memory only: no layers on the GPU, and hide every GPU from it.
+        args += ["-ngl", "0"]
+        env.update(CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", GGML_VK_VISIBLE_DEVICES="")
+    # (GPU mode: no -ngl, so llama.cpp fits as many layers as the card has room for.)
+    p = subprocess.Popen(args, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
     with open(OWN_PID, "w") as fh:
         fh.write(str(p.pid))
     open(OWN_USED, "w").close()
@@ -1162,29 +1168,72 @@ def ensure_llm(wait=120):
         lock.close()
 
 
-def stop_own_llm_if_idle(idle=OWN_IDLE):
-    """Stop our own model copy once it has been unused for a while."""
+def core_device():
+    return OWN_DEVICE
+
+
+def set_own_device(device):
+    """Change where our own model server runs, and remember it in config.json."""
+    global OWN_DEVICE
+    from .config import CONFIG_FILE
+    OWN_DEVICE = "cpu" if device == "cpu" else "gpu"
     try:
-        pid = int(open(OWN_PID).read())
-        last = os.path.getmtime(OWN_USED)
+        with open(CONFIG_FILE) as fh:
+            cfg = json.load(fh)
     except (OSError, ValueError):
-        return False
-    if time.time() - last < idle or not _alive(pid):
-        if not _alive(pid):
-            os.remove(OWN_PID)
-        return False
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            if b"llama-server" not in fh.read():
-                return False
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
+        cfg = {}
+    cfg["own_server_device"] = OWN_DEVICE
+    atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2))
+
+
+def own_servers():
+    """PIDs of llama-servers that are ours: our binary, our model, our port. Found by
+    what they are, so one is never orphaned if the PID file goes missing."""
+    found = []
+    if not (OWN_BIN and OWN_MODEL):
+        return found
+    for e in os.listdir("/proc"):
+        if not e.isdigit():
+            continue
+        try:
+            with open(f"/proc/{e}/cmdline", "rb") as fh:
+                parts = [x.decode(errors="replace") for x in fh.read().split(b"\0") if x]
+        except OSError:
+            continue
+        if parts and os.path.basename(parts[0]) == "llama-server" and OWN_MODEL in parts \
+                and "--port" in parts and str(OWN_PORT) in parts:
+            found.append(int(e))
+    return found
+
+
+def stop_own_llm(pids=None):
+    """Stop our model server(s) now. Returns how many were stopped."""
+    n = 0
+    for pid in pids if pids is not None else own_servers():
+        try:
+            os.kill(pid, signal.SIGTERM)
+            n += 1
+        except OSError:
+            pass
     try:
         os.remove(OWN_PID)
     except OSError:
         pass
-    return True
+    return n
+
+
+def stop_own_llm_if_idle(idle=OWN_IDLE):
+    """Stop our own model copy once it has been unused for a while."""
+    pids = own_servers()
+    if not pids:
+        return False
+    try:
+        last = os.path.getmtime(OWN_USED)
+    except OSError:
+        last = 0                              # no record of use: treat it as idle
+    if time.time() - last >= idle:
+        return stop_own_llm(pids) > 0
+    return False
 
 
 def summary_path(sid):

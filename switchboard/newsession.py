@@ -37,7 +37,7 @@ def _is_git(path):
 
 class NewSessionDialog(Gtk.Dialog):
 
-    def __init__(self, parent):
+    def __init__(self, parent, folder=None):
         super().__init__(title="New session", transient_for=parent, modal=True,
                          use_header_bar=True)
         self.parent_win = parent
@@ -45,6 +45,8 @@ class NewSessionDialog(Gtk.Dialog):
         self.opts = dict(load_presets().get("_last") or {})
         self.opts.setdefault("remote", True)
         self.opts.pop("message", None)
+        if folder:
+            self.opts["cwd"] = folder                 # "New session here"
 
         hb = self.get_header_bar()
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)

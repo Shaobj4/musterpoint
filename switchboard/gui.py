@@ -63,6 +63,24 @@ CSS = b"""
 
 GREEN, PURPLE, AMBER = "#56d364", "#c9a8ff", "#e3b341"
 
+# Layout density: list row padding, gap between details items, and spacing CSS.
+DENSITY = {
+    "compact": {"ypad": 2, "gap": 5, "css": """
+.sb-nav row  { padding: 2px 8px; margin: 0 4px; }
+.sb-card     { padding: 6px 8px; margin: 3px 10px; }
+.sb-summary  { padding: 8px; }
+.sb-prompt   { padding: 5px; }
+.sb-navhead  { margin: 6px 12px 2px 12px; }
+"""},
+    "comfortable": {"ypad": 7, "gap": 10, "css": ""},
+    "spacious": {"ypad": 11, "gap": 14, "css": """
+.sb-nav row  { padding: 9px 12px; margin: 2px 8px; }
+.sb-card     { padding: 16px; margin: 9px 18px; }
+.sb-summary  { padding: 16px; }
+.sb-prompt   { padding: 11px; }
+"""},
+}
+
 
 def _text_sort(col):
     """Sort text ignoring capitals, so 'apple' sits with 'Avocado'."""
@@ -96,7 +114,14 @@ class Sessions(Gtk.Window):
 
         self._prov = None
         self.theme = None
+        self._cells = []
+        self.density = self.ui.get("density", "comfortable")
+        if self.density not in DENSITY:
+            self.density = "comfortable"
+        self.scale_pct = 100
+        self._base_dpi = Gtk.Settings.get_default().get_property("gtk-xft-dpi") or 96 * 1024
         self.apply_theme(self.ui.get("theme", SYSTEM), refresh=False)
+        self.set_scale(int(self.ui.get("scale", 100)), save=False)
 
         self.set_default_size(self.ui.get("w", 1280), self.ui.get("h", 780))
         if self.ui.get("max"):
@@ -189,6 +214,7 @@ class Sessions(Gtk.Window):
         if t:
             css = css.replace(b"#a371f7", t["accent"].encode())   # cards follow the theme
             css += theme_css(t).encode()
+        css += DENSITY[getattr(self, "density", "comfortable")]["css"].encode()
         self._prov = Gtk.CssProvider()
         self._prov.load_from_data(css)
         Gtk.StyleContext.add_provider_for_screen(screen, self._prov,
@@ -197,6 +223,56 @@ class Sessions(Gtk.Window):
             self.loaded(self.sessions)                  # re-colour status words
             self._nav_sig = None
             self.rebuild_nav()
+
+    # ---- appearance: theme, density, size --------------------------------------------
+
+    def set_theme(self, name):
+        self.apply_theme(name)
+        self.ui["theme"] = name
+        self.save_ui()
+
+    def set_density(self, key):
+        if key not in DENSITY or key == self.density:
+            return
+        self.density = key
+        d = DENSITY[key]
+        for c in self._cells:
+            c.set_property("ypad", d["ypad"])
+        if hasattr(self, "d_box"):
+            self.d_box.set_spacing(d["gap"])
+        self.apply_theme(self.ui.get("theme", SYSTEM))      # re-applies spacing CSS + rows
+        self.view.columns_autosize()
+        self.save_ui()
+
+    def set_scale(self, pct, save=True):
+        """Text (and everything sized by it) at pct% of normal, for this app only."""
+        pct = max(70, min(150, int(pct)))
+        if pct == self.scale_pct and save:
+            return
+        self.scale_pct = pct
+        Gtk.Settings.get_default().set_property("gtk-xft-dpi", int(self._base_dpi * pct / 100))
+        dlg = getattr(self, "_appearance", None)
+        if dlg is not None and int(dlg.scale.get_value()) != pct:
+            dlg.scale.set_value(pct)
+        if save:
+            self.save_ui()
+            self.say(f"🔍 size: {pct}%")
+
+    def on_cpu_model(self, b):
+        set_own_device("cpu" if b.get_active() else "gpu")
+        stopped = stop_own_llm()
+        self.say("🧠 local model will run in " + ("normal memory (slower, graphics card stays free)"
+                 if b.get_active() else "graphics memory (faster)")
+                 + (f"; stopped the running copy ({stopped}) so it restarts that way" if stopped else ""))
+
+    def show_appearance(self):
+        from .appearance import AppearanceDialog
+        if getattr(self, "_appearance", None) is None:
+            self._appearance = AppearanceDialog(self)
+            self._appearance.connect("response", lambda d, *_: d.hide())
+            self._appearance.connect("delete-event", lambda d, *_: d.hide() or True)
+        self._appearance.show_all()
+        self._appearance.present()
 
     def _light_theme(self):
         ok, c = self.get_style_context().lookup_color("theme_bg_color")
@@ -277,17 +353,14 @@ class Sessions(Gtk.Window):
         item("Refresh   (Ctrl+R)", self.reload)
         item("Full screen   (F11)", self.toggle_fullscreen)
         item("Summarise and sort every session…", self.on_summarise_all)
-        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
-        trow = Gtk.Box(spacing=8)
-        trow.pack_start(Gtk.Label(label="Theme"), False, False, 0)
-        self.theme_box = Gtk.ComboBoxText()
-        for n in [SYSTEM] + list(THEMES):
-            self.theme_box.append(n, n)
-        self.theme_box.set_active_id(self.ui.get("theme", SYSTEM)
-                                     if self.ui.get("theme", SYSTEM) in THEMES else SYSTEM)
-        self.theme_box.connect("changed", self.on_theme)
-        trow.pack_start(self.theme_box, True, True, 0)
-        box.pack_start(trow, False, False, 4)
+        item("Appearance…   (theme, density, size)", self.show_appearance)
+        self.cpu_model = Gtk.CheckButton(label="Run my local model in normal memory")
+        self.cpu_model.set_tooltip_text(
+            "For Switchboard's own copy of the model (used when no other model server is "
+            "running): slower, but leaves the graphics card free for games and other apps.")
+        self.cpu_model.set_active(core_device() == "cpu")
+        self.cpu_model.connect("toggled", self.on_cpu_model)
+        box.pack_start(self.cpu_model, False, False, 4)
         box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
         self.show_small = Gtk.CheckButton(label="Show tiny test sessions")
         self.show_small.set_active(self.ui.get("small", False))
@@ -731,7 +804,8 @@ class Sessions(Gtk.Window):
                 ("Folder", C_DIR, False, C_DIR, 200, False),
                 ("Last active", C_WHEN, False, C_MTIME, 100, False),
                 ("Size", C_SIZE, False, C_BYTES, 70, False)):
-            cell = Gtk.CellRendererText(ypad=7, xpad=6)
+            cell = Gtk.CellRendererText(ypad=DENSITY[self.density]["ypad"], xpad=6)
+            self._cells.append(cell)
             if col_i in (C_TITLE_MK, C_DIR):
                 cell.set_property("ellipsize", Pango.EllipsizeMode.END)
             if col_i in (C_WHEN, C_SIZE, C_DIR):
@@ -742,7 +816,13 @@ class Sessions(Gtk.Window):
             col.set_resizable(True)
             col.set_min_width(width)
             col.set_expand(expand)
+            col.sb_name = name
+            w = (self.ui.get("colw") or {}).get(name)
+            if w and not expand:
+                col.set_fixed_width(int(w))          # the width you dragged it to last time
+            col.set_visible(name == "Session" or name not in (self.ui.get("hidden_cols") or []))
             self.view.append_column(col)
+            col.get_button().connect("button-press-event", self.on_header_click)
 
         sw = Gtk.ScrolledWindow()
         sw.add(self.view)
@@ -753,7 +833,9 @@ class Sessions(Gtk.Window):
         self.side.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.side.get_style_context().add_class("sb-side")
         self.side.set_size_request(300, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                      spacing=DENSITY[self.density]["gap"], margin=18)
+        self.d_box = box
         self.side.add(box)
 
         self.d_title = Gtk.Label(xalign=0, selectable=True)
@@ -853,7 +935,12 @@ class Sessions(Gtk.Window):
                   logh=max(60, getattr(self, "_logh", 140)), small=self.show_small.get_active(),
                   side=self.show_side.get_active(), log=self.show_log.get_active(),
                   autosum=self.auto_sum.get_active(), view=getattr(self, "view_key", "all"),
-                  theme=self.ui.get("theme", SYSTEM))
+                  theme=self.ui.get("theme", SYSTEM), density=self.density,
+                  scale=self.scale_pct,
+                  colw={c.sb_name: c.get_width() for c in self.view.get_columns()
+                        if getattr(c, "sb_name", "") != "Session"},
+                  hidden_cols=[c.sb_name for c in self.view.get_columns()
+                               if not c.get_visible()])
         self.ui = ui
         try:
             os.makedirs(STATE, exist_ok=True)
@@ -886,9 +973,9 @@ class Sessions(Gtk.Window):
         self.save_ui()
         return False
 
-    def on_new(self):
+    def on_new(self, folder=None):
         from .newsession import NewSessionDialog
-        d = NewSessionDialog(self)
+        d = NewSessionDialog(self, folder)
         d.show_all()
         d.model_other.set_visible(d.model.get_active_id() == "other")
         d.run()
@@ -899,13 +986,6 @@ class Sessions(Gtk.Window):
             self.say(f"  ➕ new session — {msg}" if ok else f"  ❌ new session: {msg}")
             if ok:
                 GLib.timeout_add_seconds(5, lambda: (self.reload(), False)[1])
-
-    def on_theme(self, combo):
-        name = combo.get_active_id() or SYSTEM
-        self.apply_theme(name)
-        self.ui["theme"] = name
-        self.save_ui()
-        self.say(f"🎨 theme: {name}")
 
     def toggle_fullscreen(self):
         self.unfullscreen() if self.fullscreened else self.fullscreen()
@@ -950,6 +1030,11 @@ class Sessions(Gtk.Window):
             star = "⭐ " if s.get("fav") else ""
             return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{n} match"
                     f"{'es' if n != 1 else ''}</span></small>\n<small>{snip}</small>")
+        if getattr(self, "density", "") == "compact":
+            star = "⭐ " if s.get("fav") else ""
+            grp = f"  <small><span alpha='55%'>{_esc(s['group'])}</span></small>" \
+                if s.get("group") else ""
+            return f"<b>{star}{_esc(s['title'])}</b>{grp}"
         sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
         star = "⭐ " if s.get("fav") else ""
         grp = f"{s['group']} · " if s.get("group") else ""
@@ -1474,6 +1559,15 @@ class Sessions(Gtk.Window):
             self.search_btn.set_active(True)
             self.search.grab_focus()
             return True
+        if ctrl and k in (Gdk.KEY_equal, Gdk.KEY_plus, Gdk.KEY_KP_Add):
+            self.set_scale(self.scale_pct + 10)
+            return True
+        if ctrl and k in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+            self.set_scale(self.scale_pct - 10)
+            return True
+        if ctrl and k in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self.set_scale(100)
+            return True
         if ctrl and k in (Gdk.KEY_n, Gdk.KEY_N):
             self.on_new()
             return True
@@ -1487,6 +1581,22 @@ class Sessions(Gtk.Window):
         return self.searchbar.handle_event(ev) if not self.search.has_focus() and \
             not ctrl and ev.string and ev.string.isprintable() and \
             k not in (Gdk.KEY_Return, Gdk.KEY_Delete) else False
+
+    def on_header_click(self, _btn, ev):
+        """Right-click a column heading: choose which columns to show."""
+        if ev.button != 3:
+            return False
+        m = Gtk.Menu()
+        for col in self.view.get_columns():
+            if col.sb_name == "Session":
+                continue
+            it = Gtk.CheckMenuItem(label=col.sb_name)
+            it.set_active(col.get_visible())
+            it.connect("toggled", lambda i, c=col: (c.set_visible(i.get_active()), self.save_ui()))
+            m.append(it)
+        m.show_all()
+        m.popup_at_pointer(ev)
+        return True
 
     def on_list_click(self, view, ev):
         if ev.button != 3:
@@ -1514,6 +1624,7 @@ class Sessions(Gtk.Window):
         open_ = one and ids[0] in self.live
         add("Show window" if open_ else "Open", self.on_open, bool(ids))
         add("📖 Read conversation   Space", self.on_read, one)
+        add("➕ New session here", lambda: self.on_new(self.by_id[ids[0]].get("cwd")), one)
         add("Rename…   F2", self.on_rename, one)
         allfav = ids and all(self.by_id[i]["fav"] for i in ids)
         add("Remove from favourites" if allfav else "⭐ Add to favourites   Ctrl+D",

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- **Appearance window** (☰ → Appearance): every theme in a scrolling list with a colour
+  strip, applied as you click (replaces the drop-down, which could scroll into empty
+  space)
+- **Layout density**: Compact (one line per session), Comfortable, Spacious
+- **Size**: 70–150% for Switchboard only; Ctrl+= / Ctrl+− / Ctrl+0
+- **Choose columns**: right-click a column heading; column widths are remembered
+- **New session here** on right-click: the wizard opens on that session's folder
+- **Run the local model in normal memory** (☰ menu or `own_server_device: "cpu"`):
+  Switchboard's own model copy then uses no graphics memory at all
+- Fix: Switchboard's own model server is found by what it is (program, model, port),
+  so it is always stopped after 10 idle minutes, even if its PID file went missing
+
 ## 0.3.0
 
 - **New session wizard** (New button or Ctrl+N), in four steps:

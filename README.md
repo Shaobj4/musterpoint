@@ -114,7 +114,9 @@ any model you've pulled).
 **LM Studio**: start its server and set `"llm_url": "http://127.0.0.1:1234"`.
 
 Or let Switchboard start llama.cpp only when it needs it, and stop it after 10 idle
-minutes: set `own_server_bin` and `own_server_model`.
+minutes: set `own_server_bin` and `own_server_model`. Set `own_server_device` to `"cpu"`
+(or tick ☰ → *Run my local model in normal memory*) to keep it off the graphics card:
+slower, but games and other AI apps keep all the video memory.
 
 ## Settings
 
@@ -125,13 +127,15 @@ minutes: set `own_server_bin` and `own_server_model`.
 | `user_name` | Your first name, used in summaries ("waiting on Sam"). |
 | `llm_url`, `llm_model` | Your local model server, and which model to ask for. |
 | `own_server_bin`, `own_server_model`, `own_server_port` | Optional llama-server to start on demand. |
+| `own_server_device` | `gpu` (default, fast) or `cpu` (normal memory, leaves the graphics card free). |
 | `terminal` | `auto`, or one of gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
 ## Keyboard
 
-Themes: ☰ menu → Theme.
+Appearance (☰ menu): theme, layout density (compact, comfortable, spacious) and size
+(70–150%; Ctrl+= / Ctrl+− / Ctrl+0). Right-click a column heading to show or hide columns.
 
 Ctrl+N new session · Enter open/show · Space read · F2 rename · Ctrl+D favourite · Delete → Bin ·
 Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything else.
