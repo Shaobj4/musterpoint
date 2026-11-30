@@ -417,16 +417,24 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
     name = rc_name(("Fork of " if fork else "") + s["title"])
     claude = (f"{shlex.quote(CLAUDE)} --resume {shlex.quote(s['id'])}" + (" --fork-session" if fork else "")
               + f" --remote-control {shlex.quote(name)}")
+    tag = s["id"][:8] + ("-fork" if fork else "")
+    return _launch(claude, s["title"], cwd, tag, use_tmux, tab_tmux)
+
+
+def _launch(claude, title, cwd, tag, use_tmux=None, tab_tmux=True):
+    """Run a claude command line in cwd: in its own terminal window held by tmux
+    (default), in a background tmux window (no screen), or in a plain window.
+    Returns (ok, message)."""
     if use_tmux is None:
         use_tmux = not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
     if use_tmux:
         if subprocess.run(["tmux", "has-session", "-t", TMUX_SESSION],
                           capture_output=True).returncode != 0:
             subprocess.run(["tmux", "new-session", "-d", "-s", TMUX_SESSION,
-                            "-n", "sb-" + s["id"][:8], "-c", tmux_safe(cwd), claude])
+                            "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude])
         else:
             subprocess.run(["tmux", "new-window", "-t", TMUX_SESSION,
-                            "-n", "sb-" + s["id"][:8], "-c", tmux_safe(cwd), claude])
+                            "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude])
         return True, f"opened in tmux session '{TMUX_SESSION}'"
     # The tab stays open after Claude exits, so an error message stays readable.
     script = (f"{claude}; echo; echo '[Claude has exited. Close this tab when done.]'; "
@@ -434,8 +442,7 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
     if tab_tmux:
         # A new name each time: after Claude exits its window stays open (so you can
         # read any message), and reopening must not collide with that old name.
-        name = "sb-" + s["id"][:8] + ("-fork" if fork else "") + "-" + format(
-            int(time.time() * 1000) % 0xFFFFFF, "x")
+        name = "sb-" + tag + "-" + format(int(time.time() * 1000) % 0xFFFFFF, "x")
         # Inside the session: no tmux status bar (looks like a normal tab), mouse
         # wheel scrolls, and closing the tab ends the session as it always did.
         setup = ("tmux set-option status off \\; set-option mouse on \\; "
@@ -446,10 +453,117 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
                 "bash", "-c", setup + script]
     else:
         argv = ["bash", "-c", script]
-    ok, msg = run_in_terminal(s["title"][:40], cwd, argv)
+    ok, msg = run_in_terminal(title[:40], cwd, argv)
     if not ok:
         return False, msg
     return True, "opened in its own window" + (" (tmux)" if tab_tmux else "")
+
+
+# ---- starting a new session ---------------------------------------------------------
+#
+# The New session wizard collects choices into a dict; build_command turns them into
+# a claude command line (every value checked and shell-quoted) and start_session
+# runs it like any other session: own window, tmux, Remote Control if chosen.
+
+MODELS = ["opus", "sonnet", "haiku", "fable"]          # Claude Code's model aliases
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+PERMISSIONS = ["manual", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"]
+PRESETS = os.path.join(STATE, "presets.json")
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9._:/\[\]@+-]{1,120}$")
+
+
+def build_command(o):
+    """The claude command for wizard options o. Returns (argv list, problem or "")."""
+    cwd = os.path.expanduser(o.get("cwd") or "")
+    if not cwd or not os.path.isdir(cwd):
+        return None, "choose a folder that exists"
+    argv = [CLAUDE]
+    name = (o.get("name") or "").strip()
+    if name:
+        argv += ["--name", name[:120]]
+    model = (o.get("model") or "").strip()
+    if model:
+        if not _SAFE_NAME.match(model):
+            return None, "the model name has characters a model name can't have"
+        argv += ["--model", model]
+    if o.get("effort"):
+        if o["effort"] not in EFFORTS:
+            return None, "unknown effort level"
+        argv += ["--effort", o["effort"]]
+    if o.get("permission"):
+        if o["permission"] not in PERMISSIONS:
+            return None, "unknown permission mode"
+        argv += ["--permission-mode", o["permission"]]
+    for d in o.get("add_dirs") or []:
+        d = os.path.expanduser(d)
+        if not os.path.isdir(d):
+            return None, f"extra folder not found: {d}"
+        argv += ["--add-dir", d]
+    if o.get("worktree"):
+        wt = (o.get("worktree_name") or "").strip()
+        if wt and not _SAFE_NAME.match(wt):
+            return None, "the worktree name can only use letters, numbers, - _ ."
+        argv += ["--worktree"] + ([wt] if wt else [])
+    if o.get("chrome"):
+        argv += ["--chrome"]
+    agent = (o.get("agent") or "").strip()
+    if agent:
+        if not _SAFE_NAME.match(agent):
+            return None, "the agent name can only use letters, numbers, - _ . :"
+        argv += ["--agent", agent]
+    extra = (o.get("append_prompt") or "").strip()
+    if extra:
+        argv += ["--append-system-prompt", extra]
+    if o.get("remote", True):
+        argv += ["--remote-control", rc_name(name or os.path.basename(cwd.rstrip("/")) or "new")]
+    msg = (o.get("message") or "").strip()
+    if o.get("ultracode"):
+        if not msg:
+            return None, "ultracode works through the first message: write one in Extras"
+        if not msg.lower().startswith("ultracode"):
+            msg = "ultracode " + msg
+    if msg:
+        argv += ["--", msg]            # "--": the message is never read as an option
+    return argv, ""
+
+
+def start_session(o, use_tmux=None):
+    """Start a brand-new Claude Code session from wizard options. Returns (ok, msg)."""
+    argv, problem = build_command(o)
+    if problem:
+        return False, problem
+    cwd = os.path.expanduser(o["cwd"])
+    title = (o.get("name") or "").strip() or os.path.basename(cwd.rstrip("/")) or "new session"
+    tag = "new-" + format(int(time.time()) % 0xFFFFF, "x")
+    return _launch(shlex.join(argv), title, cwd, tag, use_tmux)
+
+
+def recent_folders(sessions, n=14):
+    """Folders you've recently worked in, newest first (only ones that exist)."""
+    out, seen = [], set()
+    for s in sorted(sessions, key=lambda x: x["mtime"], reverse=True):
+        c = s.get("cwd")
+        if c and c not in seen and os.path.isdir(c):
+            seen.add(c)
+            out.append(c)
+        if len(out) >= n:
+            break
+    return out
+
+
+def load_presets():
+    try:
+        with open(PRESETS) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_preset(name, o):
+    p = load_presets()
+    p[name] = {k: v for k, v in o.items() if k != "message"} if name != "_last" else o
+    atomic_write(PRESETS, json.dumps(p, indent=1))
 
 
 # ---- bringing a running session's window to the front ---------------------------

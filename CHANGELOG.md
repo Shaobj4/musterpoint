@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- **New session wizard** (New button or Ctrl+N), in four steps:
+  - Where: recent project folders, or choose/create one; optional session name
+  - How: model (your default, Opus, Sonnet, Haiku, Fable or any name), effort (low to
+    max), permissions in plain words (ask, plan first, accept edits, auto, don't ask,
+    bypass with a warning), Remote Control, ultracode
+  - Extras: first message, extra folders, git worktree, Claude in Chrome, agent,
+    extra instructions
+  - Review: a plain summary and the exact command; copy it or save as a preset
+  It remembers your last choices. Every value is checked and shell-quoted, and the
+  first message is passed after `--` so it is never read as an option.
+
 ## 0.2.2
 
 Fixes from a second Codex code review:

@@ -37,6 +37,11 @@ on the shoulder when a session needs you.
   highlighted.
 - **Reader**: read any conversation as a chat without opening the session, with tool
   steps folded away. Export to Markdown.
+- **Start a new session** with a short wizard (Ctrl+N): pick a recent folder or a new
+  one, the model, effort, permission mode (including *plan first*), Remote Control,
+  ultracode, a first message, extra folders, a git worktree, Claude in Chrome, an
+  agent and extra instructions. It shows the exact command, remembers your last
+  choices and saves presets.
 - **One-click resume** in the right folder, in its own window, with **Remote Control**
   on so it appears in the Claude mobile app. **Phone on/off** for sessions already
   running.
@@ -54,6 +59,10 @@ on the shoulder when a session needs you.
 | ![Needs you](docs/screenshots/needs.png) | ![Today](docs/screenshots/today.png) |
 | **Search** | **Usage** |
 | ![Search](docs/screenshots/search.png) | ![Usage](docs/screenshots/usage.png) |
+
+| New session: where | New session: how |
+|---|---|
+| ![New session, step 1](docs/screenshots/new-session-where.png) | ![New session, step 2](docs/screenshots/new-session-how.png) |
 
 ![Reader](docs/screenshots/reader.png)
 
@@ -124,7 +133,7 @@ minutes: set `own_server_bin` and `own_server_model`.
 
 Themes: ☰ menu → Theme.
 
-Enter open/show · Space read · F2 rename · Ctrl+D favourite · Delete → Bin ·
+Ctrl+N new session · Enter open/show · Space read · F2 rename · Ctrl+D favourite · Delete → Bin ·
 Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything else.
 
 ## How it works

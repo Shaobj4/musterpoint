@@ -225,6 +225,8 @@ class Sessions(Gtk.Window):
         self.header = hb
         self.set_titlebar(hb)
 
+        hb.pack_start(self._btn("New", "list-add-symbolic", "Start a new session   Ctrl+N",
+                                self.on_new))
         hb.pack_start(self._btn("Open", "media-playback-start-symbolic",
                                 "Open the selected sessions (or show them, if already open), "
                                 "each with Remote Control on   Enter", self.on_open,
@@ -320,7 +322,7 @@ class Sessions(Gtk.Window):
                                              "not running (it starts at login)") + "</small>"))
         box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
         keys = Gtk.Label(xalign=0)
-        keys.set_markup("<small>Enter open/show · Delete → Bin · Ctrl+F search\n"
+        keys.set_markup("<small>Ctrl+N new session · Enter open/show · Delete → Bin · Ctrl+F search\n"
                         "F2 rename · Ctrl+D favourite · right-click for more\n"
                         "Ctrl+click / Shift+click picks several · F11 full screen</small>")
         keys.get_style_context().add_class("sb-dim")
@@ -883,6 +885,20 @@ class Sessions(Gtk.Window):
     def on_quit(self, *_):
         self.save_ui()
         return False
+
+    def on_new(self):
+        from .newsession import NewSessionDialog
+        d = NewSessionDialog(self)
+        d.show_all()
+        d.model_other.set_visible(d.model.get_active_id() == "other")
+        d.run()
+        res = getattr(d, "result", None)
+        d.destroy()
+        if res:
+            ok, msg = res
+            self.say(f"  ➕ new session — {msg}" if ok else f"  ❌ new session: {msg}")
+            if ok:
+                GLib.timeout_add_seconds(5, lambda: (self.reload(), False)[1])
 
     def on_theme(self, combo):
         name = combo.get_active_id() or SYSTEM
@@ -1457,6 +1473,9 @@ class Sessions(Gtk.Window):
         if ctrl and k in (Gdk.KEY_f, Gdk.KEY_F):
             self.search_btn.set_active(True)
             self.search.grab_focus()
+            return True
+        if ctrl and k in (Gdk.KEY_n, Gdk.KEY_N):
+            self.on_new()
             return True
         if ctrl and k in (Gdk.KEY_r, Gdk.KEY_R):
             self.reload()
