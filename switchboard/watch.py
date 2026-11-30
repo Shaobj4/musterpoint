@@ -141,20 +141,30 @@ class Watcher:
             sid = self.jobs.get()
             while gpu_busy():
                 time.sleep(60)
-            self.refresh_sessions(force=True)
-            s = self.by_id.get(sid)
-            self.last_summary_try[sid] = time.time()
-            if s and cached_summary(s)[1]:
-                ok, rec = summarise(s)
-                print(time.strftime("%H:%M:%S"), "summary", s["title"][:50], "ok" if ok else rec,
-                      flush=True)
-            self.queued.discard(sid)
+            try:
+                self.refresh_sessions(force=True)
+                s = self.by_id.get(sid)
+                self.last_summary_try[sid] = time.time()
+                if s and cached_summary(s)[1]:
+                    ok, rec = summarise(s)
+                    print(time.strftime("%H:%M:%S"), "summary", s["title"][:50],
+                          "ok" if ok else rec, flush=True)
+            except Exception as e:                    # one bad job must not stop the worker
+                print(time.strftime("%H:%M:%S"), "summary failed:", e, flush=True)
+            finally:
+                self.queued.discard(sid)
             time.sleep(5)
 
     def backfill(self):
         """Fill in summaries for recent sessions, one at a time, when idle."""
         cutoff = time.time() - BACKFILL_DAYS * 86400
+        live = {k: v for k, v in live_sessions().items()}
+        now = time.time()
         for s in self.sessions:
+            lv = live.get(s["id"])
+            if lv and (lv["status"] in ("busy", "shell") or
+                       now - self.quiet_since.get(s["id"], now) < QUIET_BEFORE_SUMMARY):
+                continue                      # still working: summarise once it's quiet
             if s["mtime"] >= cutoff and self.jobs.qsize() < 2:
                 self.want_summary(s["id"])
 

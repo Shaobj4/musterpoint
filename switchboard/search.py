@@ -33,11 +33,25 @@ def connect():
         CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);
     """)
     cols = [r[1] for r in db.execute("PRAGMA table_info(msgids)")]
-    if "sid" not in cols:                 # older index: rebuild usage from scratch
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if "sid" not in cols or version < 2:  # older index: rebuild from scratch once
         db.executescript("DROP TABLE msgids; DELETE FROM usage; DELETE FROM msgs; "
                          "DELETE FROM files; "
-                         "CREATE TABLE msgids(id TEXT PRIMARY KEY, sid TEXT);")
+                         "CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);")
+        db.execute("PRAGMA user_version = 2")
+        db.commit()
     return db
+
+
+def _local_day(ts):
+    """Claude's timestamps are UTC ("...Z"): count usage on the local calendar day,
+    the same days the Usage page shows."""
+    import calendar
+    try:
+        t = calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+        return time.strftime("%Y-%m-%d", time.localtime(t))
+    except ValueError:
+        return ts[:10]
 
 
 def _forget(db, sid):
@@ -82,7 +96,7 @@ def _index_file(db, sid, path, start):
         if u and mid and ts:
             cur = db.execute("INSERT OR IGNORE INTO msgids VALUES(?, ?)", (mid, sid))
             if cur.rowcount:
-                d = use.setdefault(ts[:10], [0, 0, 0, 0])
+                d = use.setdefault(_local_day(ts), [0, 0, 0, 0])
                 d[0] += u.get("input_tokens", 0) or 0
                 d[1] += u.get("output_tokens", 0) or 0
                 d[2] += u.get("cache_read_input_tokens", 0) or 0
@@ -117,9 +131,7 @@ def update(sessions, progress=None, block=False):
     n = 0
     for i, s in enumerate(todo):
         path, off = known.get(s["id"], (s["path"], 0))
-        if path != s["path"] and off > s["size"]:
-            off = 0
-        if off > s["size"]:                                 # file was rewritten shorter
+        if off > s["size"]:                                 # rewritten shorter (or moved)
             _forget(db, s["id"])
             off = 0
         try:

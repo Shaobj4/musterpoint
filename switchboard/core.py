@@ -432,7 +432,10 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
     script = (f"{claude}; echo; echo '[Claude has exited. Close this tab when done.]'; "
               f"exec bash")
     if tab_tmux:
-        name = "sb-" + s["id"][:8] + ("-fork" + str(int(time.time()) % 10000) if fork else "")
+        # A new name each time: after Claude exits its window stays open (so you can
+        # read any message), and reopening must not collide with that old name.
+        name = "sb-" + s["id"][:8] + ("-fork" if fork else "") + "-" + format(
+            int(time.time() * 1000) % 0xFFFFFF, "x")
         # Inside the session: no tmux status bar (looks like a normal tab), mouse
         # wheel scrolls, and closing the tab ends the session as it always did.
         setup = ("tmux set-option status off \\; set-option mouse on \\; "
@@ -1019,6 +1022,14 @@ def ensure_llm(wait=120):
         return None, (f"no local model answering at {LLM_URL} (set \"llm_url\" in "
                       "~/.config/switchboard/config.json)")
     os.makedirs(STATE, exist_ok=True)
+    import fcntl
+    lock = open(os.path.join(STATE, "llm.start.lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)           # one starter at a time, across processes
+    name = _props(OWN_URL)                     # someone may have started it meanwhile
+    if name:
+        lock.close()
+        open(OWN_USED, "w").close()
+        return OWN_URL, name
     log = open(os.path.join(STATE, "llm.log"), "ab")
     p = subprocess.Popen([OWN_BIN, "-m", OWN_MODEL, "--host", "127.0.0.1", "--port", str(OWN_PORT),
                           # no -ngl: llama.cpp fits as many layers as the graphics
@@ -1029,9 +1040,12 @@ def ensure_llm(wait=120):
     with open(OWN_PID, "w") as fh:
         fh.write(str(p.pid))
     open(OWN_USED, "w").close()
-    if _wait(lambda: _props(OWN_URL) or p.poll() is not None, wait) and p.poll() is None:
-        return OWN_URL, _props(OWN_URL)
-    return None, "the local model didn't start (see ~/.local/state/switchboard/llm.log)"
+    try:
+        if _wait(lambda: _props(OWN_URL) or p.poll() is not None, wait) and p.poll() is None:
+            return OWN_URL, _props(OWN_URL)
+        return None, "the local model didn't start (see ~/.local/state/switchboard/llm.log)"
+    finally:
+        lock.close()
 
 
 def stop_own_llm_if_idle(idle=OWN_IDLE):
@@ -1080,7 +1094,10 @@ def summarise(s, timeout=600):
     url, model = ensure_llm()
     if not url:
         return False, model
-    text = digest(s["path"])
+    try:
+        text = digest(s["path"])
+    except OSError:
+        return False, "the session's file has gone (moved or binned)"
     if not text.strip():
         return False, "nothing to summarise (no messages found)"
     body = {
@@ -1196,9 +1213,7 @@ def make_digest(sessions, hours=24, timeout=600):
            "seconds": round(time.time() - t0, 1), "sessions": [s["id"] for s in recent],
            "digest": d}
     os.makedirs(DIGEST_DIR, exist_ok=True)
-    with open(digest_path() + ".tmp", "w") as fh:
-        json.dump(rec, fh, indent=1)
-    os.replace(digest_path() + ".tmp", digest_path())
+    atomic_write(digest_path(), json.dumps(rec, indent=1))
     if url == OWN_URL:
         open(OWN_USED, "w").close()
     return True, rec
@@ -1339,9 +1354,7 @@ def arm_reopen(plan):
     os.makedirs(STATE, exist_ok=True)
     rec = {"created": time.time(), "boot": boot_time(),
            "sessions": [{"id": p["id"], "title": p["title"], "cwd": p["cwd"]} for p in plan]}
-    with open(REOPEN_FLAG + ".tmp", "w") as fh:
-        json.dump(rec, fh, indent=1)
-    os.replace(REOPEN_FLAG + ".tmp", REOPEN_FLAG)
+    atomic_write(REOPEN_FLAG, json.dumps(rec, indent=1))
     os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
     try:
         with open(AUTOSTART) as fh:

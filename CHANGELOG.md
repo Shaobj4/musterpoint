@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2
+
+Fixes from a second Codex code review:
+- Reopening a session whose old window is still open no longer fails (fresh tmux
+  names), which also makes "cancel the reboot" reopen sessions reliably
+- Only one copy of the optional local model server is ever started
+- The background summariser keeps running if a session is moved or binned mid-way
+- The daily digest and the reopen record are saved via unique temporary files
+- A conversation that is both moved and shortened is fully re-indexed
+- Automatic summaries wait until a session has been quiet, during backfill too
+- Usage is counted on your local calendar day (Claude's timestamps are UTC); the
+  search index rebuilds itself once to apply this
+
 ## 0.2.1
 
 Fixes from an independent Codex code review:
