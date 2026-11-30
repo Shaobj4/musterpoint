@@ -423,6 +423,9 @@ class Sessions(Gtk.Window):
         if row is None:
             return
         if getattr(self, "_nav_building", False) and row.key == self.view_key:
+            if row.key in self.PAGES and not getattr(self, "_page_shown", None) == row.key:
+                getattr(self, self.PAGES[row.key])()    # e.g. opened with --today
+                self._page_shown = row.key
             self.pages.set_visible_child_name(row.key if row.key in self.PAGES else "list")
             return
         self.view_key = row.key
@@ -962,9 +965,7 @@ class Sessions(Gtk.Window):
         self.rebuild_nav()
         if self.view_key == "needs":
             self.render_needs()
-        if not getattr(self, "_indexed", False):
-            self._indexed = True
-            self.build_index_async()
+        self.build_index_async()            # incremental: only new text is read
 
     def tick(self):
         """Every 5 s: refresh only who is open (cheap), not the whole index."""
@@ -1407,7 +1408,7 @@ class Sessions(Gtk.Window):
                 ok, msg = set_remote(i, on)
                 t = self.by_id.get(i, {}).get("title", i[:8])
                 GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {t[:60]} — {msg}")
-            GLib.idle_add(self.tick)
+            GLib.idle_add(lambda: (self.tick(), False)[1])     # once, not forever
         threading.Thread(target=work, daemon=True).start()
 
     def on_move(self):
@@ -1871,7 +1872,10 @@ class Sessions(Gtk.Window):
                 GLib.idle_add(prog.destroy)
                 return
             lines = []
-            for p in pause_plan(self.sessions):
+            closing = pause_plan(self.sessions)
+            arm_reopen(closing)                  # the record matches what is closed
+            self._paused = [p["id"] for p in closing]
+            for p in closing:
                 ok, msg = close_session(p)
                 lines.append(f"  {'✓' if ok else '•'} {_esc(p['title'][:50])} — {msg}")
                 ui("<b>Closing sessions…</b>\n\n" + "\n".join(lines))
@@ -1879,10 +1883,12 @@ class Sessions(Gtk.Window):
             state["closed"] = True
             for n in range(5, 0, -1):
                 if state["cancel"]:
-                    GLib.idle_add(self.say, "Reboot cancelled. Sessions are closed; use "
-                                  "\"Reopen what was open before reboot\" to bring them back.")
                     disarm_reopen()
+                    GLib.idle_add(self.say, "Reboot cancelled: reopening the sessions "
+                                            "that were paused.")
                     GLib.idle_add(prog.destroy)
+                    GLib.idle_add(lambda: (setattr(self, "live", live_sessions()),
+                                           self.launch(list(self._paused)), False)[2])
                     GLib.idle_add(self.reload)
                     return
                 ui("<b>All paused.</b>\n\n" + "\n".join(lines) +

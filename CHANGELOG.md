@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1
+
+Fixes from an independent Codex code review:
+- After Phone on/off, the status refresh no longer runs continuously (it ran on every
+  idle moment and added another loop with each toggle)
+- Opening straight to Today/Usage (or reopening on them) shows the page, not a blank
+- The window and the background helper can't clash when saving files (unique
+  temporary files; a lock around settings changes)
+- Token totals survive moving a session to the Bin and back
+- Conversations rewritten shorter are re-indexed for search
+- The morning digest is written in the background, so alerts keep working meanwhile
+- Pause & reboot records exactly the sessions it closes; cancelling the reboot
+  reopens them
+- Search and usage stay fresh on every refresh, even without the background helper
+
 ## 0.2.0
 
 - 21 built-in themes (GitHub Light/Dark, One Dark, Dracula, Catppuccin Mocha/Latte,

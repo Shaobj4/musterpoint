@@ -77,6 +77,26 @@ def tmux_safe(text):
     return str(text).replace("#", "##")
 
 
+def atomic_write(path, text, mode=None):
+    """Write a file in one step, via a temporary file unique to this writer, so two
+    writers (the window and the background helper) can never clash."""
+    import tempfile
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".sb-", dir=d)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _private_dir(path):
     """Switchboard keeps copies of conversation text (search index, summaries):
     keep its folders readable by you only."""
@@ -213,10 +233,7 @@ def all_sessions():
             out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime,
                             title=title_of(meta), cwd=home_of(meta, folder, homes)))
     os.makedirs(STATE, exist_ok=True)
-    tmp = INDEX + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(fresh, fh)
-    os.replace(tmp, INDEX)
+    atomic_write(INDEX, json.dumps(fresh))
     st = load_state()
     fav, arch = set(st["fav"]), set(st["archived"])
     for s in out:
@@ -312,10 +329,7 @@ def snapshot(live=None, sessions=None):
             os.replace(OPEN_SET, PREV_SET)
     except (OSError, ValueError):
         pass
-    tmp = OPEN_SET + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(rec, fh, indent=1)
-    os.replace(tmp, OPEN_SET)
+    atomic_write(OPEN_SET, json.dumps(rec, indent=1))
     return rec
 
 
@@ -596,9 +610,7 @@ def rehome(s, new_cwd, live=None):
     homes = load_homes()
     homes[s["id"]] = new_cwd
     os.makedirs(STATE, exist_ok=True)
-    with open(HOMES + ".tmp", "w") as fh:
-        json.dump(homes, fh, indent=1)
-    os.replace(HOMES + ".tmp", HOMES)
+    atomic_write(HOMES, json.dumps(homes, indent=1))
     return True, f"now belongs to {short_dir(new_cwd)}"
 
 
@@ -796,16 +808,19 @@ def load_state():
 
 def save_state(st):
     os.makedirs(STATE, exist_ok=True)
-    with open(STATE_FILE + ".tmp", "w") as fh:
-        json.dump(st, fh, indent=1)
-    os.replace(STATE_FILE + ".tmp", STATE_FILE)
+    atomic_write(STATE_FILE, json.dumps(st, indent=1))
 
 
 def update_state(fn):
-    """Read, change, write, in one go (the window and the watcher both use it)."""
-    st = load_state()
-    fn(st)
-    save_state(st)
+    """Read, change, write, in one go. A lock stops the window and the background
+    helper from overwriting each other's changes."""
+    import fcntl
+    os.makedirs(STATE, exist_ok=True)
+    with open(STATE_FILE + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        st = load_state()
+        fn(st)
+        save_state(st)
     return st
 
 
@@ -1094,9 +1109,7 @@ def summarise(s, timeout=600):
            "model": model, "seconds": round(time.time() - t0, 1),
            "digest_chars": len(text), "summary": summary}
     os.makedirs(SUMMARY_DIR, exist_ok=True)
-    with open(summary_path(s["id"]) + ".tmp", "w") as fh:
-        json.dump(rec, fh, indent=1)
-    os.replace(summary_path(s["id"]) + ".tmp", summary_path(s["id"]))
+    atomic_write(summary_path(s["id"]), json.dumps(rec, indent=1))
     return True, rec
 
 

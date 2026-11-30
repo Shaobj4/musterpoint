@@ -112,6 +112,7 @@ class Watcher:
         self.last_summary_try = {}
         self.sessions, self.by_id, self.sessions_at = [], {}, 0
         self.jobs = queue.Queue()
+        self.digesting = False
         self.queued = set()
 
     def refresh_sessions(self, force=False):
@@ -156,6 +157,17 @@ class Watcher:
         for s in self.sessions:
             if s["mtime"] >= cutoff and self.jobs.qsize() < 2:
                 self.want_summary(s["id"])
+
+    def write_digest(self):
+        try:
+            ok, rec = make_digest(self.sessions)
+            if ok:
+                print(time.strftime("%H:%M:%S"), "daily digest written", flush=True)
+                if load_state()["alerts"].get("digest", True):
+                    notify("☀ Your daily digest is ready",
+                           rec["digest"].get("headline", "")[:200], {"id": "", "title": ""}, {})
+        finally:
+            self.digesting = False
 
     def step(self):
         live = {k: v for k, v in live_sessions().items() if v["kind"] == "interactive"}
@@ -210,15 +222,10 @@ class Watcher:
                     from . import search
                     search.update(self.sessions)
                 if n % 150 == 0 and time.localtime().tm_hour >= 6 and \
-                        not os.path.exists(digest_path()) and not gpu_busy():
-                    ok, rec = make_digest(self.sessions)  # once each morning
-                    if ok:
-                        print(time.strftime("%H:%M:%S"), "daily digest written", flush=True)
-                        st = load_state()
-                        if st["alerts"].get("digest", True):
-                            notify("☀ Your daily digest is ready",
-                                   rec["digest"].get("headline", "")[:200],
-                                   {"id": "", "title": ""}, {})
+                        not os.path.exists(digest_path()) and not self.digesting \
+                        and not gpu_busy():
+                    self.digesting = True            # once each morning, off the poll loop
+                    threading.Thread(target=self.write_digest, daemon=True).start()
                 if n % 15 == 0:                     # every 30 s
                     if stop_own_llm_if_idle():
                         print(time.strftime("%H:%M:%S"), "stopped the idle model copy", flush=True)

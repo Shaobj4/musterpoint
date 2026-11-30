@@ -30,9 +30,20 @@ def connect():
             sid UNINDEXED, role UNINDEXED, ts UNINDEXED, text, tokenize='porter unicode61');
         CREATE TABLE IF NOT EXISTS usage(sid TEXT, day TEXT, input INTEGER, output INTEGER,
             cache_read INTEGER, cache_write INTEGER, PRIMARY KEY(sid, day));
-        CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);
     """)
+    cols = [r[1] for r in db.execute("PRAGMA table_info(msgids)")]
+    if "sid" not in cols:                 # older index: rebuild usage from scratch
+        db.executescript("DROP TABLE msgids; DELETE FROM usage; DELETE FROM msgs; "
+                         "DELETE FROM files; "
+                         "CREATE TABLE msgids(id TEXT PRIMARY KEY, sid TEXT);")
     return db
+
+
+def _forget(db, sid):
+    """Remove everything indexed for one session (messages, usage, reply ids)."""
+    for table in ("msgs", "usage", "msgids", "files"):
+        db.execute(f"DELETE FROM {table} WHERE sid=?", (sid,))
 
 
 def _index_file(db, sid, path, start):
@@ -69,7 +80,7 @@ def _index_file(db, sid, path, start):
         # Claude writes one line per part of a reply, each repeating the same
         # usage: count each reply (message id) once.
         if u and mid and ts:
-            cur = db.execute("INSERT OR IGNORE INTO msgids VALUES(?)", (mid,))
+            cur = db.execute("INSERT OR IGNORE INTO msgids VALUES(?, ?)", (mid, sid))
             if cur.rowcount:
                 d = use.setdefault(ts[:10], [0, 0, 0, 0])
                 d[0] += u.get("input_tokens", 0) or 0
@@ -99,20 +110,17 @@ def update(sessions, progress=None, block=False):
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
     live_ids = {s["id"] for s in sessions}
     for sid in set(known) - live_ids:                        # binned / gone
-        db.execute("DELETE FROM msgs WHERE sid=?", (sid,))
-        db.execute("DELETE FROM usage WHERE sid=?", (sid,))
-        db.execute("DELETE FROM files WHERE sid=?", (sid,))
+        _forget(db, sid)
     db.commit()
-    todo = [s for s in sessions if s["size"] > known.get(s["id"], ("", 0))[1]
+    todo = [s for s in sessions if s["size"] != known.get(s["id"], ("", 0))[1]
             or known.get(s["id"], (s["path"], 0))[0] != s["path"]]
     n = 0
     for i, s in enumerate(todo):
         path, off = known.get(s["id"], (s["path"], 0))
         if path != s["path"] and off > s["size"]:
             off = 0
-        if off > s["size"]:                                 # file was rewritten
-            db.execute("DELETE FROM msgs WHERE sid=?", (s["id"],))
-            db.execute("DELETE FROM usage WHERE sid=?", (s["id"],))
+        if off > s["size"]:                                 # file was rewritten shorter
+            _forget(db, s["id"])
             off = 0
         try:
             new = _index_file(db, s["id"], s["path"], off)
