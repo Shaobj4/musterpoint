@@ -89,7 +89,7 @@ The installer is for your user only (no `sudo`). If something is missing it prin
 one `apt install` line you need, for example:
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-markdown tmux wmctrl x11-utils libnotify-bin
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-markdown tmux wmctrl x11-utils libnotify-bin
 ```
 
 Then open **Switchboard** from your menu, or run `switchboard`. Tip: give it a

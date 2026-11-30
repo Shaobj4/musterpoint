@@ -248,6 +248,9 @@ def all_sessions():
 
 # ---- what is running right now ------------------------------------------------
 
+WORKING = ("busy", "shell")          # Claude is thinking, or running a command
+
+
 def _is_claude(pid):
     """True if process pid is Claude Code itself (its program name is claude, or
     it is node running Claude Code), not just anything mentioning 'claude'."""
@@ -665,7 +668,7 @@ def set_remote(sid, on):
         return False, ("runs in a plain terminal tab, so this app can't type into it. "
                        "Type /remote-control in it yourself (sessions opened from this "
                        "app from now on can be switched)")
-    if lv["status"] == "busy":
+    if lv["status"] in WORKING:
         return False, "it is busy working; try again when it has finished"
     if not _input_box_empty(_screen(pane)):
         return False, ("its input box isn't empty, or it is asking you something; "
@@ -1150,7 +1153,7 @@ def ensure_llm(wait=120):
             "-c", "12288", "-fa", "on", "--jinja", "--reasoning-budget", "0",
             "--threads", str(max(2, (os.cpu_count() or 4) // 2))]
     env = dict(os.environ)
-    if OWN_DEVICE == "cpu":
+    if _device_now() == "cpu":
         # Normal memory only: no layers on the GPU, and hide every GPU from it.
         args += ["-ngl", "0"]
         env.update(CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", GGML_VK_VISIBLE_DEVICES="")
@@ -1166,6 +1169,20 @@ def ensure_llm(wait=120):
         return None, "the local model didn't start (see ~/.local/state/switchboard/llm.log)"
     finally:
         lock.close()
+
+
+def _device_now():
+    """The device setting as saved right now (the window may have changed it since
+    this process started, e.g. in the background helper)."""
+    global OWN_DEVICE
+    from .config import CONFIG_FILE
+    try:
+        with open(CONFIG_FILE) as fh:
+            d = json.load(fh).get("own_server_device", OWN_DEVICE)
+        OWN_DEVICE = "cpu" if str(d).lower() == "cpu" else "gpu"
+    except (OSError, ValueError):
+        pass
+    return OWN_DEVICE
 
 
 def core_device():
@@ -1550,7 +1567,7 @@ def close_session(p):
     pid = p["pid"]
     how = ""
     pane = p["tmux"].rsplit(".", 1)[-1] if "%" in p["tmux"] else ""
-    if pane and p["status"] != "busy" and _input_box_empty(_screen(pane)):
+    if pane and p["status"] not in WORKING and _input_box_empty(_screen(pane)):
         subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/exit"])
         time.sleep(0.8)
         subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])

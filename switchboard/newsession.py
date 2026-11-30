@@ -32,7 +32,22 @@ EFFORT_TEXT = {"": "Your usual setting", "low": "Low: quick and light", "medium"
 
 
 def _is_git(path):
-    return bool(path) and os.path.isdir(os.path.join(path, ".git"))
+    """True inside any git working copy: a repo, a subfolder of one, a worktree or a
+    submodule (their .git is a file, not a folder)."""
+    if not path or not os.path.isdir(path):
+        return False
+    try:
+        r = subprocess.run(["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() == "true"
+    except (OSError, subprocess.SubprocessError):
+        p = os.path.abspath(path)                 # no git program: walk up for .git
+        while True:
+            if os.path.exists(os.path.join(p, ".git")):
+                return True
+            if os.path.dirname(p) == p:
+                return False
+            p = os.path.dirname(p)
 
 
 class NewSessionDialog(Gtk.Dialog):

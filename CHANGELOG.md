@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2
+
+Fixes from a third Codex code review:
+- Pause & reboot (and Phone on/off) treat a session that is running a command as
+  working, so it waits instead of interrupting it
+- Switching the local model to normal memory now also applies to the background
+  helper (the setting is re-read whenever the model starts)
+- The background helper keeps the "what's open" record up to date, so reopening
+  after a reboot is right even if the window was closed
+- The installer checks for python3-gi-cairo (needed for charts and theme swatches)
+- Git worktrees, submodules and subfolders are recognised in the New session wizard
+
 ## 0.4.1
 
 - The New button now carries the theme's accent colour (Open is a plain button)

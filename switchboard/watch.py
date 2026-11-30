@@ -209,6 +209,11 @@ class Watcher:
                 if now - self.quiet_since.get(sid, now) >= QUIET_BEFORE_SUMMARY:
                     self.refresh_sessions()
                     self.want_summary(sid)
+        if set(live) != set(self.prev):          # sessions opened or closed
+            try:
+                snapshot(live, self.sessions)    # so reopen-after-reboot is right
+            except Exception as e:
+                print(time.strftime("%H:%M:%S"), "snapshot failed:", e, flush=True)
         self.prev = {k: v["status"] for k, v in live.items()}
 
     def run(self):

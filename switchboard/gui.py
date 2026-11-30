@@ -1912,7 +1912,7 @@ class Sessions(Gtk.Window):
         for p in plan:
             row = Gtk.Box(spacing=8, margin=8)
             row.pack_start(Gtk.Label(label=p["title"][:60], xalign=0), True, True, 0)
-            if p["status"] == "busy":
+            if p["status"] in WORKING:
                 busy.append(p)
                 row.pack_end(self._pill("busy", "sb-warn"), False, False, 0)
             if p["scratch"] >= SCRATCH_WARN:
@@ -1988,7 +1988,7 @@ class Sessions(Gtk.Window):
         def work():
             if wait:
                 while not state["cancel"]:
-                    busy = [p for p in pause_plan(self.sessions) if p["status"] == "busy"]
+                    busy = [p for p in pause_plan(self.sessions) if p["status"] in WORKING]
                     if not busy:
                         break
                     ui("<b>Waiting for busy sessions to finish…</b>\n\n" +
