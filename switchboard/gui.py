@@ -302,11 +302,10 @@ class Sessions(Gtk.Window):
         self.set_titlebar(hb)
 
         hb.pack_start(self._btn("New", "list-add-symbolic", "Start a new session   Ctrl+N",
-                                self.on_new))
+                                self.on_new, "suggested-action"))
         hb.pack_start(self._btn("Open", "media-playback-start-symbolic",
                                 "Open the selected sessions (or show them, if already open), "
-                                "each with Remote Control on   Enter", self.on_open,
-                                "suggested-action"))
+                                "each with Remote Control on   Enter", self.on_open))
         phone = Gtk.Box()
         phone.get_style_context().add_class("linked")
         phone.pack_start(self._btn("📱 Phone on", None, "Show the selected OPEN sessions in the "

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- The New button now carries the theme's accent colour (Open is a plain button)
+
 ## 0.4.0
 
 - **Appearance window** (☰ → Appearance): every theme in a scrolling list with a colour
