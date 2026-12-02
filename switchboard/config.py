@@ -48,6 +48,11 @@ DEFAULTS = {
     "archive_dir": "",
     # Optional Markdown checklist file: "send to my to-do list" adds "- [ ] item".
     "todo_file": "",
+    # Optional voice input: a whisper.cpp "whisper-cli" program and a .bin model. "cpu"
+    # (the default) leaves the graphics card alone; "gpu" is faster.
+    "whisper_bin": "",
+    "whisper_model": "",
+    "whisper_device": "cpu",
     # Topic groups the local model sorts sessions into: name -> short hint.
     "groups": DEFAULT_GROUPS,
 }

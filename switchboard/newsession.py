@@ -219,6 +219,12 @@ class NewSessionDialog(Gtk.Dialog):
         f.add(self.message)
         f.set_size_request(-1, 90)
         box.pack_start(f, False, False, 0)
+        from . import mic
+        b = mic.button(self.message, getattr(self.parent_win, "say", lambda t: None))
+        if b:
+            row = Gtk.Box()
+            row.pack_start(b, False, False, 0)
+            box.pack_start(row, False, False, 0)
 
         self._h(box, "Extra folders Claude may use",
                 "Besides the main folder, e.g. a shared assets or notes folder.")

@@ -1,0 +1,103 @@
+"""Speak instead of type, offline, with whisper.cpp (optional: config "whisper_bin" and
+"whisper_model"). Recordings stay on this computer and are deleted once read."""
+
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+
+from .config import CFG
+
+LIMIT = 180                       # longest recording, seconds
+NOISE = ("[BLANK_AUDIO]", "(silence)", "[silence]", "[ Silence ]", "[Music]")
+
+
+def _recorder(path):
+    if shutil.which("pw-record"):
+        return ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", path]
+    if shutil.which("arecord"):
+        return ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", path]
+    return None
+
+
+def paths():
+    return (os.path.expanduser(CFG.get("whisper_bin") or ""),
+            os.path.expanduser(CFG.get("whisper_model") or ""))
+
+
+def available():
+    b, m = paths()
+    return bool(b and m and os.access(b, os.X_OK) and os.path.isfile(m) and _recorder("x"))
+
+
+class Recording:
+    """start(), then stop() for the text or cancel()."""
+
+    def __init__(self):
+        fd, self.path = tempfile.mkstemp(prefix="switchboard-voice-", suffix=".wav")   # 0600
+        os.close(fd)
+        try:
+            self.proc = subprocess.Popen(_recorder(self.path), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self._delete()
+            raise
+        self.timer = threading.Timer(LIMIT, self._end)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _end(self):
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGINT)      # both recorders finish the file on this
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+    def _delete(self):
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def cancel(self):
+        self.timer.cancel()
+        self._end()
+        self._delete()
+
+    def stop(self):
+        """Returns (ok, text or problem). Takes a few seconds: call it off the main thread."""
+        self.timer.cancel()
+        self._end()
+        try:
+            if os.path.getsize(self.path) < 8000:
+                return False, "nothing was recorded (is the microphone on?)"
+            return transcribe(self.path)
+        except OSError as e:
+            return False, str(e)
+        finally:
+            self._delete()
+
+
+def transcribe(path):
+    b, m = paths()
+    cmd = ["nice", "-n", "5", b, "-m", m, "-f", path, "-nt", "-np",
+           "-t", str(max(2, (os.cpu_count() or 4) // 2))]
+    env = dict(os.environ)
+    if str(CFG.get("whisper_device", "cpu")).lower() != "gpu":
+        cmd.append("-ng")
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+    except subprocess.TimeoutExpired:
+        return False, "turning speech into text took too long"
+    text = r.stdout
+    for n in NOISE:
+        text = text.replace(n, " ")
+    text = " ".join(text.split())
+    if r.returncode:
+        return False, "whisper stopped with an error"
+    return (True, text) if text else (False, "no speech was heard")

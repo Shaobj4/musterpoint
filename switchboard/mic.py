@@ -1,0 +1,71 @@
+"""The microphone button: click to record, click again to turn speech into text."""
+
+import threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib            # noqa: E402
+
+from . import voice                            # noqa: E402
+
+
+def add_text(widget, text):
+    """Put text at the cursor of an Entry or TextView."""
+    if isinstance(widget, Gtk.Entry):
+        i = widget.get_position()
+        old = widget.get_text()
+        gap = " " if old[:i] and not old[:i].endswith(" ") else ""
+        widget.set_text(old[:i] + gap + text + old[i:])
+        widget.set_position(i + len(gap) + len(text))
+    else:
+        b = widget.get_buffer()
+        it = b.get_iter_at_mark(b.get_insert())
+        back = it.copy()
+        gap = " " if back.backward_char() and not back.get_char().isspace() else ""
+        b.insert(it, gap + text)
+
+
+def button(widget, say):
+    """A 🎤 button that types into widget, or None if voice input isn't set up."""
+    if not voice.available():
+        return None
+    b = Gtk.Button(label="🎤")
+    b.set_tooltip_text("Speak: click to start, click again to stop (offline)")
+    st = {"rec": None, "gone": False, "busy": False}
+
+    def done(ok, text):
+        st["busy"] = False
+        if st["gone"]:
+            return
+        b.set_label("🎤")
+        b.set_sensitive(True)
+        if ok:
+            add_text(widget, text)
+            widget.grab_focus()
+        else:
+            say(f"🎤 {text}")
+
+    def click(_b):
+        if st["rec"] is None:
+            try:
+                st["rec"] = voice.Recording()
+            except OSError as e:
+                say(f"🎤 couldn't record: {e}")
+                return
+            b.set_label("⏹ Stop")
+            return
+        rec, st["rec"] = st["rec"], None
+        st["busy"] = True
+        b.set_label("…")
+        b.set_sensitive(False)
+        threading.Thread(target=lambda: GLib.idle_add(done, *rec.stop()), daemon=True).start()
+
+    def gone(_b):
+        st["gone"] = True
+        if st["rec"]:
+            st["rec"].cancel()                  # closing the window stops the microphone
+            st["rec"] = None
+    b.sb_active = lambda: bool(st["rec"] or st["busy"])
+    b.connect("clicked", click)
+    b.connect("destroy", gone)
+    return b

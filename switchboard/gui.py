@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import claims, context, handover, nextmsg, todo      # noqa: E402
+from . import claims, context, handover, mic, nextmsg, todo  # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -761,6 +761,7 @@ class Sessions(Gtk.Window):
         e.connect("activate", lambda e: e.get_text().strip()
                   and self.claim(s, it, "answer", e))
         row.pack_start(e, True, True, 0)
+        self._mic(row, e)
         row.pack_start(self._btn("Answer", "mail-send-symbolic", "Send this answer to the session",
                        lambda: self.claim(s, it, "answer", e) if e.get_text().strip()
                        else self.say("Type an answer first.")), False, False, 0)
@@ -880,6 +881,9 @@ class Sessions(Gtk.Window):
         sw = Gtk.ScrolledWindow()
         sw.add(tv)
         box.pack_start(sw, True, True, 0)
+        mrow = Gtk.Box(spacing=6)
+        self._mic(mrow, tv)
+        box.pack_start(mrow, False, False, 0)
         d.get_content_area().pack_start(box, True, True, 0)
         d.show_all()
         ok = d.run() == Gtk.ResponseType.OK
@@ -936,11 +940,18 @@ class Sessions(Gtk.Window):
             box.pack_start(self._todo_row(it), False, False, 0)
         box.show_all()
 
+    def _mic(self, row, widget):
+        b = mic.button(widget, self.say)
+        if b:
+            row.pack_start(b, False, False, 0)
+
     def typing_answer(self):
         """True while any answer box holds text: a redraw would wipe it."""
         def has_text(w):
             if isinstance(w, Gtk.Entry):
                 return bool(w.get_text())
+            if hasattr(w, "sb_active") and w.sb_active():
+                return True                             # speaking into a box
             return isinstance(w, Gtk.Container) and any(has_text(c) for c in w.get_children())
         return has_text(self.needs_box)
 
@@ -973,6 +984,7 @@ class Sessions(Gtk.Window):
             e.connect("activate", lambda e: e.get_text().strip() and self.todo_do(
                 todo.answer, it, "answered", e.get_text()))
             row.pack_start(e, True, True, 0)
+            self._mic(row, e)
             row.pack_start(self._btn("Done", "object-select-symbolic", "Tick it off",
                            lambda: self.todo_do(todo.answer, it, "ticked", "done")), False, False, 0)
         v.pack_start(row, False, False, 0)
@@ -2041,7 +2053,10 @@ class Sessions(Gtk.Window):
         pick.connect("changed", lambda c: c.get_active() > 0
                      and e.set_text(self.READY_MADE[c.get_active() - 1]))
         box.pack_start(pick, False, False, 0)
-        box.pack_start(e, False, False, 0)
+        erow = Gtk.Box(spacing=6)
+        erow.pack_start(e, True, True, 0)
+        self._mic(erow, e)
+        box.pack_start(erow, False, False, 0)
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
