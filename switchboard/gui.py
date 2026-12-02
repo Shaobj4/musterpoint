@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import context, handover, todo          # noqa: E402
+from . import claims, context, handover, nextmsg, todo      # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -706,7 +706,9 @@ class Sessions(Gtk.Window):
         intro.set_line_wrap(True)
         intro.set_markup("<big><b>Needs you</b></big>\n<small>Sessions asking you something "
                          "right now, then every unanswered question your local model found in "
-                         "the summaries. Tick them off, or send them to your to-do list.</small>")
+                         "the summaries. Type an answer, or press “I did it” and the session "
+                         "looks for proof. Either is sent when the session is open and free."
+                         "</small>")
         self.needs_box.pack_start(intro, False, False, 0)
         any_ = False
         for sid, lv in sorted(self.live.items()):
@@ -731,16 +733,18 @@ class Sessions(Gtk.Window):
                 l.set_line_wrap(True)
                 l.set_selectable(True)
                 row.pack_start(l, True, True, 0)
-                b = self._btn(None, "object-select-symbolic", "Done: tick it off",
-                              lambda s=s, it=it: self.dismiss(s, it))
+                b = self._btn(None, "window-close-symbolic", "Not needed: hide it. Nothing is "
+                              "sent or checked", lambda s=s, it=it: self.dismiss(s, it))
                 row.pack_end(b, False, False, 0)
                 if TODO_FILE:
                     b = self._btn(None, "mail-send-symbolic", "Send to your to-do list",
                                   lambda s=s, it=it: self.send_todo(s, it))
                     row.pack_end(b, False, False, 0)
                 card.pack_start(row, False, False, 0)
+                card.pack_start(self._answer_row(s, it), False, False, 0)
             self.needs_box.pack_start(card, False, False, 0)
             any_ = True
+        any_ = self.render_claims(st) or any_
         if TODO_FILE:
             any_ = self.render_todo() or any_
         if not any_:
@@ -748,6 +752,139 @@ class Sessions(Gtk.Window):
             l.get_style_context().add_class("sb-dim")
             self.needs_box.pack_start(l, False, False, 0)
         self.needs_box.show_all()
+
+    # ---- answers and "I did it" --------------------------------------------------------
+
+    def _answer_row(self, s, it):
+        row = Gtk.Box(spacing=6, margin_start=12, margin_bottom=4)
+        e = Gtk.Entry(placeholder_text="Your answer (Enter to send)", hexpand=True)
+        e.connect("activate", lambda e: e.get_text().strip()
+                  and self.claim(s, it, "answer", e))
+        row.pack_start(e, True, True, 0)
+        row.pack_start(self._btn("Answer", "mail-send-symbolic", "Send this answer to the session",
+                       lambda: self.claim(s, it, "answer", e) if e.get_text().strip()
+                       else self.say("Type an answer first.")), False, False, 0)
+        row.pack_start(self._btn("I did it", "object-select-symbolic", "The session looks for "
+                       "proof. Anything typed in the box goes with it",
+                       lambda: self.claim(s, it, "did", e)), False, False, 0)
+        return row
+
+    def claim(self, s, it, how, entry):
+        claims.add(s["id"], it, how, entry.get_text())
+        entry.set_text("")
+        self.say(f"  {'✉ answer' if how == 'answer' else '🔎 to be checked'}: {it[:60]}"
+                 + ("" if s["id"] in self.live else " (waits until that session is open)"))
+        self.after_claim()
+
+    def after_claim(self):
+        if not self.typing_answer():
+            self.render_needs()
+        self._nav_sig = None
+        self.rebuild_nav()
+
+    CLAIM_WORDS = {"queued": "⏳ waiting for its session to be open and free",
+                   "asked": "🔎 sent, no reply yet", "received": "✅ answer received",
+                   "confirmed": "✅ confirmed", "cannot_check": "❔ can't be checked",
+                   "my_word": "✋ your word only", "not_done": "❌ not done"}
+
+    def render_claims(self, st):
+        rows = sorted(st["claims"].items(), key=lambda kv: kv[1]["when"], reverse=True)[:60]
+        if not rows:
+            return False
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.get_style_context().add_class("sb-card")
+        h = Gtk.Label(xalign=0)
+        h.set_markup("<b>Answered and being checked</b>")
+        card.pack_start(h, False, False, 0)
+        for cid, c in rows:
+            row = Gtk.Box(spacing=6)
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_selectable(True)
+            t = self.by_id.get(c["sid"], {}).get("title", c["sid"][:8])
+            l.set_markup(f"{self.CLAIM_WORDS.get(c['state'], '')}: {_esc(c['item'])}"
+                         + (f"\n<small>You: {_esc(c['text'])}</small>" if c["text"] else "")
+                         + (f"\n<small>Session says: {_esc(c['evidence'])}</small>"
+                            if c["evidence"] else "")
+                         + f"\n<small><span alpha='60%'>{_esc(t[:60])}</span></small>")
+            row.pack_start(l, True, True, 0)
+            if c["state"] in claims.OPEN + ("not_done",):
+                row.pack_end(self._btn("Undo", None, "Put it back as it was",
+                             lambda cid=cid: (claims.forget(cid), self.after_claim())),
+                             False, False, 0)
+            if c["how"] == "did" and c["state"] in ("queued", "asked", "cannot_check"):
+                row.pack_end(self._btn("My word only", None, "Stop checking; keep it marked as "
+                             "your word", lambda cid=cid: (claims.my_word(cid),
+                                                           self.after_claim())), False, False, 0)
+            if c["state"] in ("received", "confirmed", "cannot_check", "my_word"):
+                row.pack_end(self._btn("Clear", None, "Remove from this list",
+                             lambda cid=cid, c=c: (self.by_id.get(c["sid"]) and update_state(
+                                 lambda st: st["dismissed"].setdefault(c["sid"], []).append(
+                                     c["item"])), claims.forget(cid), self.after_claim())),
+                             False, False, 0)
+            card.pack_start(row, False, False, 0)
+        self.needs_box.pack_start(card, False, False, 0)
+        return True
+
+    def check_claims(self, live):
+        changed = False
+        for cid, c, v, ev in claims.collect():
+            changed = True
+            self.say(f"  {self.CLAIM_WORDS[v]}: {c['item'][:60]} — {ev[:90]}")
+        if not getattr(self, "_claims_busy", False) and any(
+                c["state"] == "queued" for c in claims.all_claims().values()):
+            self._claims_busy = True
+
+            def work():
+                try:
+                    for sid, n in claims.deliver(live, handover.type_into):
+                        GLib.idle_add(self.say, f"  ✉ sent {n} to "
+                                      f"{self.by_id.get(sid, {}).get('title', sid[:8])[:50]}")
+                        GLib.idle_add(self.after_claim)
+                finally:
+                    self._claims_busy = False
+            threading.Thread(target=work, daemon=True).start()
+        if changed:
+            self.after_claim()
+
+    # ---- suggested next message ----------------------------------------------------------
+
+    def on_next(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1 or ids[0] not in self.live:
+            self.say("Select one OPEN session (● open) first.")
+            return
+        s = self.by_id[ids[0]]
+        opts = nextmsg.suggest(s, self.live[s["id"]])
+        d = Gtk.Dialog(title="Next message", transient_for=self, modal=True, use_header_bar=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Send", Gtk.ResponseType.OK).get_style_context().add_class(
+            "suggested-action")
+        d.set_default_size(620, 380)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        l = Gtk.Label(xalign=0, label=f"To: {s['title'][:80]}\nPick one, change it as you like, "
+                                      "then Send. Nothing is sent by itself.")
+        l.set_line_wrap(True)
+        box.pack_start(l, False, False, 0)
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
+                          top_margin=8, bottom_margin=8)
+        pick = Gtk.ComboBoxText()
+        for name, _t in opts:
+            pick.append_text(name)
+        pick.connect("changed", lambda c: tv.get_buffer().set_text(opts[c.get_active()][1]))
+        pick.set_active(0)
+        box.pack_start(pick, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.add(tv)
+        box.pack_start(sw, True, True, 0)
+        d.get_content_area().pack_start(box, True, True, 0)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        b = tv.get_buffer()
+        text = b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+        d.destroy()
+        if ok and text:
+            self.send_to([s["id"]], text)
 
     # ---- Answers inbox: the to-do file -------------------------------------------------
 
@@ -1200,6 +1337,7 @@ class Sessions(Gtk.Window):
                 self.render_needs()
         self._full = full
         self.check_handovers(live)
+        self.check_claims(live)
         # summaries written by the background helper: pick them up every ~30 s
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 6 == 0:
@@ -1774,6 +1912,7 @@ class Sessions(Gtk.Window):
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
                 bool(ids))
         m.append(Gtk.SeparatorMenuItem())
+        add("💬 Next message…", self.on_next, open_)
         add("✉ Send a message to the open ones…", self.on_send,
             any(i in self.live for i in ids))
         add("🤝 Hand over and continue in a new session…", self.on_handover, one)
