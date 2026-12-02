@@ -88,7 +88,7 @@ def type_into(lv, text):
         return False, "it runs in a plain terminal tab, so Switchboard can't type into it"
     if lv["status"] in core.WORKING:
         return False, "it is busy working; try again when it has finished"
-    if lv["status"] == "waiting" or not core._input_box_empty(core._screen(pane)):
+    if lv["status"] == "waiting" or not core._box_empty(pane):
         return False, "it is asking you something, or its input box isn't empty; nothing typed"
     # One plain line: control characters would act as key presses.
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())

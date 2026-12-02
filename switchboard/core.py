@@ -728,6 +728,28 @@ def _input_box_empty(text):
             and bool(below) and below[0].startswith("─"))
 
 
+SGR = re.compile(r"\x1b\[[0-9;:]*m")
+FAINT = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)?m|$)")
+
+
+def _without_hint(text):
+    """The screen as plain text, minus the faint hint Claude shows in an empty box
+    (Try "fix lint errors"). What you type yourself is never faint."""
+    out = []
+    for l in text.splitlines():
+        if SGR.sub("", l).startswith("❯"):
+            l = FAINT.sub("", l)
+        out.append(SGR.sub("", l))
+    return "\n".join(out)
+
+
+def _box_empty(pane):
+    """Is this session's input box empty and ready for typing?"""
+    r = subprocess.run(["tmux", "capture-pane", "-e", "-p", "-t", pane],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and _input_box_empty(_without_hint(r.stdout))
+
+
 def _wait(cond, secs):
     end = time.time() + secs
     while time.time() < end:
@@ -751,7 +773,7 @@ def set_remote(sid, on):
                        "app from now on can be switched)")
     if lv["status"] in WORKING:
         return False, "it is busy working; try again when it has finished"
-    if not _input_box_empty(_screen(pane)):
+    if not _box_empty(pane):
         return False, ("its input box isn't empty, or it is asking you something; "
                        "nothing typed")
     subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/remote-control"])
@@ -1720,7 +1742,7 @@ def close_session(p):
     pid = p["pid"]
     how = ""
     pane = p["tmux"].rsplit(".", 1)[-1] if "%" in p["tmux"] else ""
-    if pane and p["status"] not in WORKING and _input_box_empty(_screen(pane)):
+    if pane and p["status"] not in WORKING and _box_empty(pane):
         subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/exit"])
         time.sleep(0.8)
         subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
