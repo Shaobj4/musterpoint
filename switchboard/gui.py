@@ -30,6 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
+from . import todo                             # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -108,6 +109,7 @@ class Sessions(Gtk.Window):
         super().__init__(title="Switchboard")
         self._start_view = view
         self.sessions, self.live, self.by_id = [], {}, {}
+        self.todo_open = set()                       # Answers inbox groups left open
         self.ui = _load_ui()
         self.fullscreened = False
         self._sum_want, self._sum_timer, self._sum_running = None, None, False
@@ -738,11 +740,102 @@ class Sessions(Gtk.Window):
                 card.pack_start(row, False, False, 0)
             self.needs_box.pack_start(card, False, False, 0)
             any_ = True
+        if TODO_FILE:
+            any_ = self.render_todo() or any_
         if not any_:
             l = Gtk.Label(label="Nothing is waiting on you. 🎉", margin=40)
             l.get_style_context().add_class("sb-dim")
             self.needs_box.pack_start(l, False, False, 0)
         self.needs_box.show_all()
+
+    # ---- Answers inbox: the to-do file -------------------------------------------------
+
+    def render_todo(self):
+        """Open items from the to-do file, grouped by what they ask of you, and the
+        answered ones still to be checked. Returns True if there were any."""
+        items = todo.load(TODO_FILE)
+        check = [i for i in items if i["unchecked"]]
+        groups = [(k, [i for i in items if not i["done"] and i["kind"] == k])
+                  for k, _w in todo.KINDS]
+        if check:
+            groups.append(("Answered: check it's really done", check))
+        shown = False
+        for name, its in groups:
+            if not its:
+                continue
+            shown = True
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("sb-card")
+            ex = Gtk.Expander(use_markup=True, label=f"<b>{_esc(name)}</b>  ({len(its)})")
+            ex.sb_name = name
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=6)
+            ex.add(box)
+            ex.connect("notify::expanded", self._fill_todo, box, its)
+            card.pack_start(ex, False, False, 0)
+            self.needs_box.pack_start(card, False, False, 0)
+            ex.set_expanded(name in self.todo_open)
+        return shown
+
+    def _fill_todo(self, ex, _p, box, its):
+        (self.todo_open.add if ex.get_expanded() else self.todo_open.discard)(ex.sb_name)
+        if not ex.get_expanded() or box.get_children():
+            return
+        sec = None
+        for it in its:
+            if it["section"] != sec:
+                sec = it["section"]
+                h = Gtk.Label(xalign=0, margin_top=6)
+                h.set_line_wrap(True)
+                h.set_markup(f"<small><b>{_esc(sec[:140])}</b></small>")
+                box.pack_start(h, False, False, 0)
+            box.pack_start(self._todo_row(it), False, False, 0)
+        box.show_all()
+
+    def typing_answer(self):
+        """True while any answer box holds text: a redraw would wipe it."""
+        def has_text(w):
+            if isinstance(w, Gtk.Entry):
+                return bool(w.get_text())
+            return isinstance(w, Gtk.Container) and any(has_text(c) for c in w.get_children())
+        return has_text(self.needs_box)
+
+    def _todo_row(self, it):
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        l = Gtk.Label(xalign=0, label=it["text"].replace("**", ""))
+        l.set_line_wrap(True)
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        l.set_selectable(True)
+        v.pack_start(l, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        if it["unchecked"]:
+            row.pack_start(self._btn("Checked: it's done", "object-select-symbolic", "",
+                           lambda: self.todo_do(todo.checked, it, "checked")), False, False, 0)
+            row.pack_start(self._btn("Not done: reopen", "edit-undo-symbolic", "",
+                           lambda: self.todo_do(todo.reopen, it, "reopened")), False, False, 0)
+        else:
+            if it["default"]:
+                d = it["default"]
+                row.pack_start(self._btn(f"Take default: {d[:40]}", "go-next-symbolic", d,
+                               lambda: self.todo_do(todo.answer, it, "default taken",
+                                                    "default, " + d)), False, False, 0)
+            e = Gtk.Entry(placeholder_text="Your answer (Enter to save)", hexpand=True)
+            e.connect("activate", lambda e: e.get_text().strip() and self.todo_do(
+                todo.answer, it, "answered", e.get_text()))
+            row.pack_start(e, True, True, 0)
+            row.pack_start(self._btn("Done", "object-select-symbolic", "Tick it off",
+                           lambda: self.todo_do(todo.answer, it, "ticked", "done")), False, False, 0)
+        v.pack_start(row, False, False, 0)
+        return v
+
+    def todo_do(self, fn, it, word, *args):
+        try:
+            fn(TODO_FILE, it, *args)
+            self.say(f"  ✓ {word}: {it['text'][:70]}")
+        except (todo.Changed, OSError) as e:
+            self.say(f"  ⚠ not saved: {e}")
+        self.render_needs()
+        self._nav_sig = None
+        self.rebuild_nav()
 
     def _card(self, s, now=False):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1065,7 +1158,7 @@ class Sessions(Gtk.Window):
         self.update_summary()
         self.show_details()
         self.rebuild_nav()
-        if self.view_key == "needs":
+        if self.view_key == "needs" and not self.typing_answer():
             self.render_needs()
         self.build_index_async()            # incremental: only new text is read
 
@@ -1084,7 +1177,7 @@ class Sessions(Gtk.Window):
             self.update_summary()
             self.show_details()
             self.rebuild_nav()
-            if self.view_key == "needs":
+            if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
         # summaries written by the background helper: pick them up every ~30 s
         self._ticks = getattr(self, "_ticks", 0) + 1
