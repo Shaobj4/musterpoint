@@ -1132,7 +1132,9 @@ Only use what is in the conversation. Do not invent anything."""
 
 def digest(path, budget=DIGEST_CHARS):
     """The conversation as plain text: the user's messages and Claude's replies,
-    without tool calls or tool output. Very long ones keep the start and the end."""
+    without tool calls or tool output, with keys and passwords hidden. Very long
+    ones keep the start and the end."""
+    from .redact import redact           # hidden before cutting, so no half key is left
     size = os.path.getsize(path)
     parts = []
     with open(path, "rb") as fh:
@@ -1144,14 +1146,14 @@ def digest(path, budget=DIGEST_CHARS):
                 if t == "user":
                     txt = _prompt_text(e)
                     if txt:
-                        parts.append("USER: " + txt[:700])
+                        parts.append("USER: " + redact(txt)[:700])
                 elif t == "assistant":
                     c = e.get("message", {}).get("content")
                     if isinstance(c, list):
                         txt = " ".join(x.get("text", "") for x in c if isinstance(x, dict)
                                        and x.get("type") == "text").strip()
                         if txt:
-                            parts.append("CLAUDE: " + txt[:900])
+                            parts.append("CLAUDE: " + redact(txt)[:900])
     text = "\n\n".join(parts)
     if len(text) > budget:
         text = (text[:4000] + "\n\n[... the middle of the conversation is left out ...]\n\n"

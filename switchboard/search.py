@@ -15,6 +15,7 @@ import sqlite3
 import time
 
 from .core import STATE, _prompt_text, _tool_line
+from .redact import redact
 
 DB = os.path.join(STATE, "search.db")
 LOCK = os.path.join(STATE, "search.lock")
@@ -38,8 +39,17 @@ def connect():
         db.executescript("DROP TABLE msgids; DELETE FROM usage; DELETE FROM msgs; "
                          "DELETE FROM files; "
                          "CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);")
-        db.execute("PRAGMA user_version = 2")
+        db.execute("PRAGMA user_version = 3")
         db.commit()
+    elif version < 3:                     # hide secrets already stored, then really erase them
+        hits = [(redact(t), i) for i, t in db.execute("SELECT rowid, text FROM msgs")
+                if redact(t) != t]
+        db.executemany("UPDATE msgs SET text=? WHERE rowid=?", hits)
+        db.execute("INSERT INTO msgs(msgs) VALUES('optimize')")
+        db.execute("PRAGMA user_version = 3")
+        db.commit()
+        db.execute("VACUUM")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return db
 
 
@@ -81,15 +91,16 @@ def _index_file(db, sid, path, start):
         if e.get("type") == "user":
             t = _prompt_text(e)
             if t:
-                rows.append((sid, "user", ts, t))
+                rows.append((sid, "user", ts, redact(t)))
             continue
         for x in msg.get("content") or []:
             if not isinstance(x, dict):
                 continue
             if x.get("type") == "text" and x.get("text", "").strip():
-                rows.append((sid, "claude", ts, x["text"]))
+                rows.append((sid, "claude", ts, redact(x["text"])))
             elif x.get("type") == "tool_use":
-                rows.append((sid, "tool", ts, _tool_line(x.get("name", "tool"), x.get("input"))))
+                rows.append((sid, "tool", ts,
+                             redact(_tool_line(x.get("name", "tool"), x.get("input")))))
         u, mid = msg.get("usage"), msg.get("id")
         # Claude writes one line per part of a reply, each repeating the same
         # usage: count each reply (message id) once.
