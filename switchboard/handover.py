@@ -1,0 +1,129 @@
+"""Hand over and continue: a session writes everything down, then part 2 opens.
+
+1. start():  ask the session (by typing into it, or by reopening it if it is closed)
+             to write a full handover file.
+2. ready():  the file is complete: its last line is the END marker and every section
+             is there. A half-written file never counts.
+3. go_on():  open part 2 in the same folder with the same model, effort and permission
+             mode, told to read the handover and the old transcript first.
+
+The old session is never closed or changed.
+"""
+
+import json
+import os
+import re
+import subprocess
+import time
+
+from . import core
+
+DIR = os.path.join(core.HOME, ".local", "share", "switchboard", "handovers")
+END = "END OF HANDOVER"
+SECTIONS = ["Asked for", "Decided and why", "Done", "Not finished",
+            "Waiting on the user", "Warnings"]
+TAIL = 4 * 1024 * 1024
+# How a transcript names a permission mode -> the option that sets it. Skipping every
+# permission check is never carried over without you choosing it again.
+MODES = {"default": "manual", "manual": "manual", "plan": "plan", "auto": "auto",
+         "acceptEdits": "acceptEdits", "dontAsk": "dontAsk"}
+
+
+def settings_of(path):
+    """The model, effort and permission mode last used in a transcript."""
+    out = {"model": "", "effort": "", "permission": ""}
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            for e in core._lines(fh, max(0, size - TAIL), TAIL):
+                if e.get("type") == "assistant" and not e.get("isSidechain"):
+                    m = (e.get("message") or {}).get("model") or ""
+                    if m and not m.startswith("<"):
+                        out["model"] = m
+                    if e.get("effort") in core.EFFORTS:
+                        out["effort"] = e["effort"]
+                if e.get("permissionMode") and not e.get("isSidechain"):
+                    out["permission"] = MODES.get(e["permissionMode"], "")
+    except OSError:
+        pass
+    return out
+
+
+def new_file(s):
+    core._private_dir(DIR)
+    name = re.sub(r"[^A-Za-z0-9]+", "-", s["title"])[:50].strip("-").lower() or "session"
+    return os.path.join(DIR, f"{time.strftime('%Y-%m-%d-%H%M%S')}-{name}-{s['id'][:8]}.md")
+
+
+def request_text(path):
+    return (f"Please write a complete handover of this session to {path} so a new session can "
+            "continue with nothing lost. Use these Markdown headings: "
+            + "; ".join(SECTIONS) + ". Put in every request, decision, reason, file path, "
+            "command, test result and open question, in full detail, and keep the user's own "
+            "words where they matter. Leave out passwords and keys. Then check it against the "
+            f"conversation and add what is missing. Make the last line exactly: {END}. "
+            "Then stop, and do no other work.")
+
+
+def type_into(lv, text):
+    """Type one line into an open session and press Enter. Returns (ok, message)."""
+    pane = core._pane(lv)
+    if not pane:
+        return False, "it runs in a plain terminal tab, so Switchboard can't type into it"
+    if lv["status"] in core.WORKING:
+        return False, "it is busy working; try again when it has finished"
+    if lv["status"] == "waiting" or not core._input_box_empty(core._screen(pane)):
+        return False, "it is asking you something, or its input box isn't empty; nothing typed"
+    r = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", " ".join(text.split())])
+    if r.returncode:
+        return False, "the terminal didn't accept the text"
+    time.sleep(1.0)
+    subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    return True, "asked"
+
+
+def start(s, live=None):
+    """Ask for the handover. Returns (ok, message, handover file)."""
+    if not core.SESSION_ID.match(s.get("id", "")):
+        return False, "not a valid session id", ""
+    path = new_file(s)
+    lv = (core.live_sessions() if live is None else live).get(s["id"])
+    if lv:
+        ok, msg = type_into(lv, request_text(path))
+        return ok, msg, path if ok else ""
+    ok, msg = core.open_session(s, message=request_text(path))
+    return ok, msg, path if ok else ""
+
+
+def ready(path):
+    """(complete?, what is still missing)"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, ValueError):
+        return False, "not written yet"
+    lines = [l.strip() for l in text.strip().split("\n")]
+    if not lines or lines[-1].strip("*`#. ") != END:
+        return False, "still being written"
+    heads = [l.lstrip("# ").strip("*: ").lower() for l in lines if l.startswith("#")]
+    gone = [n for n in SECTIONS if not any(n.lower() in h for h in heads)]
+    return (not gone), ("missing: " + ", ".join(gone) if gone else "")
+
+
+def part_name(title):
+    m = re.match(r"^(.*?) \(part (\d+)\)$", title)
+    return f"{m[1]} (part {int(m[2]) + 1})" if m else f"{title[:100]} (part 2)"
+
+
+def go_on(s, path, extra="", start_session=None):
+    """Open the next part. Returns (ok, message)."""
+    done, why = ready(path)
+    if not done:
+        return False, "the handover isn't complete: " + why
+    o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=True,
+             name=part_name(s["title"]))
+    o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
+                    f"earlier conversation is in {s['path']}: search it whenever a detail is "
+                    "missing or unclear. Tell me in a few lines where things stand and what "
+                    "comes next, then wait for my go-ahead." + (" " + extra if extra else ""))
+    return (start_session or core.start_session)(o)

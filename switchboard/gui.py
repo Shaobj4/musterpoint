@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import context, todo                    # noqa: E402
+from . import context, handover, todo          # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -980,6 +980,9 @@ class Sessions(Gtk.Window):
         acts.pack_start(self._btn("Read", "accessories-text-editor-symbolic",
                                   "Read the conversation without opening the session   Space",
                                   self.on_read), False, False, 0)
+        acts.pack_start(self._btn("Hand over", "go-jump-symbolic",
+                                  "The session writes everything down, then part 2 opens with "
+                                  "the same settings", self.on_handover), False, False, 0)
         acts.pack_start(self._btn("Copy resume command", "edit-copy-symbolic",
                                   "Copies:  cd <folder> && claude --resume <id>",
                                   self.copy_resume), False, False, 0)
@@ -1196,6 +1199,7 @@ class Sessions(Gtk.Window):
             if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
         self._full = full
+        self.check_handovers(live)
         # summaries written by the background helper: pick them up every ~30 s
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 6 == 0:
@@ -1386,6 +1390,9 @@ class Sessions(Gtk.Window):
                                         False, False, 0)
         else:
             self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
+        if s["id"] in load_state()["handovers"]:
+            self.d_pills.pack_start(self._pill("🤝 writing its handover", "sb-warn"),
+                                    False, False, 0)
         c = context.read(s["path"])
         if c:
             self.d_pills.pack_start(self._pill(
@@ -1767,6 +1774,7 @@ class Sessions(Gtk.Window):
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
                 bool(ids))
         m.append(Gtk.SeparatorMenuItem())
+        add("🤝 Hand over and continue in a new session…", self.on_handover, one)
         add("Fork (open a copy to try another direction)", self.on_fork, one)
         add("Export to Markdown…", self.on_export, one)
         add("Copy resume command", self.copy_resume, one)
@@ -1811,6 +1819,59 @@ class Sessions(Gtk.Window):
             return
         ok, msg = open_session(s, fork=True)
         self.say(f"  🍴 fork of {s['title'][:50]} — {msg}")
+
+    # ---- hand over and continue --------------------------------------------------------
+
+    def on_handover(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            self.say("Select one session to hand over.")
+            return
+        s = self.by_id[ids[0]]
+        if s["id"] in load_state()["handovers"]:
+            if self.confirm(f"“{_esc(s['title'][:60])}” is already writing its handover.\n\n"
+                            "Stop waiting for it? Nothing is deleted.", "Stop waiting"):
+                update_state(lambda st: st["handovers"].pop(s["id"], None))
+                self.say(f"  🤝 no longer waiting for {s['title'][:50]}")
+            return
+        o = handover.settings_of(s["path"])
+        same = " · ".join(v for v in (o["model"], o["effort"], o["permission"]) if v) or "defaults"
+        how = "will be asked" if s["id"] in self.live else "is closed, so it will be reopened and asked"
+        if not self.confirm(
+                f"Hand over <b>{_esc(s['title'][:60])}</b>?\n\nIt {how} to write everything into "
+                "one file. When that file is complete, part 2 opens in the same folder with the "
+                f"same settings ({_esc(same)}), reads it, and waits for you.\n\nThis session "
+                "stays as it is. Keep Switchboard open until part 2 appears.", "Hand over"):
+            return
+        self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
+
+        def work():
+            ok, msg, path = handover.start(s)
+            if ok:
+                update_state(lambda st: st["handovers"].__setitem__(
+                    s["id"], {"path": path, "asked": time.time()}))
+            GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
+            GLib.idle_add(self.show_details)
+        threading.Thread(target=work, daemon=True).start()
+
+    def check_handovers(self, live):
+        """Open part 2 for each handover that is complete and whose session has stopped."""
+        for sid, h in load_state()["handovers"].items():
+            s = self.by_id.get(sid)
+            if not s or live.get(sid, {}).get("status") in WORKING:
+                continue
+            if not handover.ready(h["path"])[0]:
+                continue
+            mine = []                                   # taken once, even with two windows open
+
+            def take(st):
+                if st["handovers"].pop(sid, None):
+                    mine.append(1)
+            update_state(take)
+            if mine:
+                ok, msg = handover.go_on(s, h["path"])
+                self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}. "
+                         f"Handover: {h['path']}")
 
     def on_rename(self):
         ids = [i for i in self.selected_ids() if i in self.by_id]

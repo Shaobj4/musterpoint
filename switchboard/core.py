@@ -411,7 +411,7 @@ def run_in_terminal(title, cwd, argv):
     return True, "opened"
 
 
-def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
+def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
     """Reopen one conversation in its own folder with Remote Control on.
 
     tab_tmux (default): a terminal tab running tmux, holding Claude. It looks
@@ -431,7 +431,8 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
         return False, f"folder not found: {cwd} (is that drive plugged in?)"
     name = rc_name(("Fork of " if fork else "") + s["title"])
     claude = (f"{shlex.quote(CLAUDE)} --resume {shlex.quote(s['id'])}" + (" --fork-session" if fork else "")
-              + f" --remote-control {shlex.quote(name)}")
+              + f" --remote-control {shlex.quote(name)}"
+              + (f" -- {shlex.quote(message)}" if message else ""))
     tag = s["id"][:8] + ("-fork" if fork else "")
     return _launch(claude, s["title"], cwd, tag, use_tmux, tab_tmux)
 
@@ -979,7 +980,8 @@ def load_state():
     except (OSError, ValueError):
         st = {}
     for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
-                     ("dismissed", {}), ("alerts", {"needs": True, "finished": True})):
+                     ("dismissed", {}), ("handovers", {}),
+                     ("alerts", {"needs": True, "finished": True})):
         st.setdefault(k, empty)
     return st
 
