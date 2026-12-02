@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import todo                             # noqa: E402
+from . import context, todo                    # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -63,6 +63,7 @@ CSS = b"""
 """
 
 GREEN, PURPLE, AMBER = "#56d364", "#c9a8ff", "#e3b341"
+RED = "#f85149"                          # readable on light and dark themes
 
 # Layout density: list row padding, gap between details items, and spacing CSS.
 DENSITY = {
@@ -1101,17 +1102,30 @@ class Sessions(Gtk.Window):
             GLib.idle_add(self.loaded, s)
         threading.Thread(target=work, daemon=True).start()
 
+    def context_markup(self, s):
+        """How full an open session's context is: amber from 80%, red from 95%."""
+        c = context.read(s["path"])
+        if not c:
+            return ""
+        n = f"{c['pct']:.0f}%"
+        if c["pct"] >= 95:
+            return f'  <span foreground="{RED}"><b>{n} full</b></span>'
+        if c["pct"] >= 80:
+            return f'  <span foreground="{AMBER}"><b>{n} full</b></span>'
+        return f'  <span alpha="55%">{n}</span>'
+
     def status_markup(self, s, live):
         lv = live.get(s["id"])
         if lv and lv["status"] == "waiting":
-            return f'<span foreground="{AMBER}"><b>⏳ needs you</b></span>'
+            return (f'<span foreground="{AMBER}"><b>⏳ needs you</b></span>'
+                    + self.context_markup(s))
         if lv:
             mk = f'<span foreground="{GREEN}">●</span> <b>open</b>'
             if lv["status"] in ("busy", "shell"):
                 mk = f'<span foreground="{GREEN}">◐</span> <b>working</b>'
             if lv["remote"]:
                 mk += f'  <span foreground="{PURPLE}">📱</span>'
-            return mk
+            return mk + self.context_markup(s)
         if s.get("cwd") and not os.path.isdir(s["cwd"]):
             return f'<span foreground="{AMBER}">⚠ no folder</span>'
         return '<span alpha="45%">○</span>'
@@ -1166,7 +1180,9 @@ class Sessions(Gtk.Window):
         """Every 5 s: refresh only who is open (cheap), not the whole index."""
         live = live_sessions()
         key = lambda d: {k: (v["remote"], v["status"]) for k, v in d.items()}
-        if key(live) != key(self.live):
+        full = {k: round((context.read(self.by_id[k]["path"]) or {}).get("pct", 0))
+                for k in live if k in self.by_id}
+        if key(live) != key(self.live) or full != getattr(self, "_full", full):
             self.live = live
             snapshot(live, self.sessions)
             for row in self.store:
@@ -1179,6 +1195,7 @@ class Sessions(Gtk.Window):
             self.rebuild_nav()
             if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
+        self._full = full
         # summaries written by the background helper: pick them up every ~30 s
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 6 == 0:
@@ -1369,6 +1386,12 @@ class Sessions(Gtk.Window):
                                         False, False, 0)
         else:
             self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
+        c = context.read(s["path"])
+        if c:
+            self.d_pills.pack_start(self._pill(
+                f"context {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
+                f"{c['window'] / 1000:,.0f}k)", "sb-warn" if c["pct"] >= 80 else "sb-closed"),
+                False, False, 0)
         if s.get("cwd") and not os.path.isdir(s["cwd"]):
             self.d_pills.pack_start(self._pill("⚠ folder not found", "sb-warn"), False, False, 0)
         self.d_pills.show_all()
