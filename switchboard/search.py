@@ -44,9 +44,9 @@ def connect():
     return db
 
 
-def _clean_old(db):
+def _clean_old(db, force=False):
     """Once, under the index lock: hide secrets already stored, then really erase them."""
-    if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+    if force or db.execute("PRAGMA user_version").fetchone()[0] == 2:
         hits = [(r, i) for i, t in db.execute("SELECT rowid, text FROM msgs")
                 for r in [redact(t)] if r != t]
         db.executemany("UPDATE msgs SET text=? WHERE rowid=?", hits)
@@ -125,7 +125,7 @@ def _index_file(db, sid, path, start):
     return start + end + 1
 
 
-def update(sessions, progress=None, block=False):
+def update(sessions, progress=None, block=False, clean=False):
     """Bring the index up to date. Returns (sessions read, seconds) or None if
     another process is already indexing (unless block=True)."""
     os.makedirs(STATE, exist_ok=True)
@@ -136,7 +136,7 @@ def update(sessions, progress=None, block=False):
         return None
     t0 = time.time()
     db = connect()
-    _clean_old(db)
+    _clean_old(db, clean)
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
     live_ids = {s["id"] for s in sessions}
     for sid in set(known) - live_ids:                        # binned / gone

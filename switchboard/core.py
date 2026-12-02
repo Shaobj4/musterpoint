@@ -381,9 +381,16 @@ def lost_sessions(live):
     return [i for i in rec.get("ids", []) if i not in live]
 
 
-def scrub_old_copies():
-    """Once: hide secrets in what older versions stored (summaries, digests, title cache)."""
-    if load_state().get("scrubbed") == 1:
+def scrub_old_copies(who="helper"):
+    """Hide secrets in what older versions stored (summaries, digests, title cache).
+    Once for the helper and once for the window: an older window may still have been
+    open, and storing things, when the helper did it."""
+    for old in ("index.json", "index-v2.json", "index-v3.json"):
+        try:
+            os.unlink(os.path.join(STATE, old))
+        except OSError:
+            pass
+    if who in load_state().get("scrubbed", []):
         return 0
     from .redact import redact_all
     n = 0
@@ -399,12 +406,7 @@ def scrub_old_copies():
             if new != old:
                 atomic_write(p, json.dumps(new, indent=1))
                 n += 1
-    for old in ("index.json", "index-v2.json", "index-v3.json"):
-        try:
-            os.unlink(os.path.join(STATE, old))
-        except OSError:
-            pass
-    update_state(lambda st: st.__setitem__("scrubbed", 1))
+    update_state(lambda st: st.setdefault("scrubbed", []).append(who))
     return n
 
 

@@ -1681,8 +1681,9 @@ class Sessions(Gtk.Window):
         from . import search as srch
 
         def work():
-            scrub_old_copies()
-            r = srch.update(self.sessions)
+            first = "window" not in load_state().get("scrubbed", [])
+            r = srch.update(self.sessions, block=first, clean=first)
+            scrub_old_copies("window")
             if r and r[0]:
                 GLib.idle_add(self.say, f"🔎 search index: {r[0]} session(s) updated "
                                         f"in {r[1]} s — {srch.status()}")
