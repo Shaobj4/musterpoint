@@ -54,7 +54,7 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 LIVE_DIR = os.path.join(HOME, ".claude", "sessions")
 STATE = os.path.join(HOME, ".local", "state", "switchboard")
-INDEX = os.path.join(STATE, "index-v3.json")     # cache: titles per file
+INDEX = os.path.join(STATE, "index-v4.json")     # cache: titles per file
 HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folder
 OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
 PREV_SET = os.path.join(STATE, "prev-boot-open.json")  # what was open before this boot
@@ -135,8 +135,9 @@ def _prompt_text(entry):
 
 
 def read_meta(path):
-    """Folder, title and first words of one conversation, reading only its two
-    ends (some files are hundreds of MB; the title is re-written near the end)."""
+    """Folder, title and first words of one conversation (secrets hidden), reading
+    only its two ends (some files are hundreds of MB; the title is re-written near the end)."""
+    from .redact import redact
     sid = os.path.basename(path)[:-len(".jsonl")]
     size = os.path.getsize(path)
     meta = {"id": sid, "cwd": "", "custom": "", "ai": "", "last_prompt": "",
@@ -146,18 +147,18 @@ def read_meta(path):
             if not meta["cwd"] and e.get("cwd"):
                 meta["cwd"] = e["cwd"]
             if not meta["first_prompt"]:
-                meta["first_prompt"] = _prompt_text(e)[:200]
+                meta["first_prompt"] = redact(_prompt_text(e))[:200]
             if meta["cwd"] and meta["first_prompt"]:
                 break
         tail = 4 * 1024 * 1024
         for e in _lines(fh, max(0, size - tail), tail):
             t = e.get("type")
             if t == "custom-title" and e.get("customTitle"):
-                meta["custom"] = e["customTitle"]
+                meta["custom"] = redact(e["customTitle"])
             elif t == "ai-title" and e.get("aiTitle"):
-                meta["ai"] = e["aiTitle"]
+                meta["ai"] = redact(e["aiTitle"])
             elif t == "last-prompt" and e.get("lastPrompt"):
-                meta["last_prompt"] = e["lastPrompt"][:200]
+                meta["last_prompt"] = redact(e["lastPrompt"])[:200]
             if not meta["cwd"] and e.get("cwd"):
                 meta["cwd"] = e["cwd"]
             if e.get("cwd") and e["cwd"] not in meta["cwds"]:
@@ -349,6 +350,10 @@ def note_lost(prev, live):
     them together: a crash, or a terminal shut with all its tabs. Remember them, so
     they can be reopened. Returns how many. Sessions Switchboard closes itself are
     expected: see expect_closed()."""
+    rec = load_state()["lost"]
+    if any(i in live for i in rec.get("ids", [])):    # back again: no longer lost
+        update_state(lambda st: st["lost"].update(
+            ids=[i for i in st["lost"].get("ids", []) if i not in live]))
     gone = [k for k, v in prev.items() if k and k not in live and v.get("kind") == "interactive"]
     if len(gone) < 2 or time.time() - load_state()["lost"].get("expected", 0) < 120:
         return 0
@@ -373,6 +378,33 @@ def lost_sessions(live):
     if rec.get("boot") != boot_time():
         return []
     return [i for i in rec.get("ids", []) if i not in live]
+
+
+def scrub_old_copies():
+    """Once: hide secrets in what older versions stored (summaries, digests, title cache)."""
+    if load_state().get("scrubbed") == 1:
+        return 0
+    from .redact import redact_all
+    n = 0
+    for d in (SUMMARY_DIR, DIGEST_DIR):
+        for f in (os.listdir(d) if os.path.isdir(d) else []):
+            p = os.path.join(d, f)
+            try:
+                with open(p) as fh:
+                    old = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            new = redact_all(old)
+            if new != old:
+                atomic_write(p, json.dumps(new, indent=1))
+                n += 1
+    for old in ("index.json", "index-v2.json", "index-v3.json"):
+        try:
+            os.unlink(os.path.join(STATE, old))
+        except OSError:
+            pass
+    update_state(lambda st: st.__setitem__("scrubbed", 1))
+    return n
 
 
 def before_reboot(sessions):

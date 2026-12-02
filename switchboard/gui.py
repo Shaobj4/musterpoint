@@ -110,6 +110,7 @@ class Sessions(Gtk.Window):
         super().__init__(title="Switchboard")
         self._start_view = view
         self.sessions, self.live, self.by_id = [], {}, {}
+        self.drafts = {}                             # half-typed answers, kept across redraws
         self.todo_open = set()                       # Answers inbox groups left open
         self.ui = _load_ui()
         self.fullscreened = False
@@ -701,7 +702,7 @@ class Sessions(Gtk.Window):
 
     def render_needs(self):
         for c in self.needs_box.get_children():
-            self.needs_box.remove(c)
+            c.destroy()                              # also stops a microphone inside it
         st = load_state()
         intro = Gtk.Label(xalign=0, margin_start=16, margin_end=16, margin_bottom=6)
         intro.set_line_wrap(True)
@@ -758,12 +759,13 @@ class Sessions(Gtk.Window):
 
     def _answer_row(self, s, it):
         row = Gtk.Box(spacing=6, margin_start=12, margin_bottom=4)
-        e = Gtk.Entry(placeholder_text="Your answer (Enter to send)", hexpand=True)
+        e = Gtk.Entry(placeholder_text="Your answer (sent to the session)", hexpand=True)
+        self._draft(e, (s["id"], it))
         e.connect("activate", lambda e: e.get_text().strip()
                   and self.claim(s, it, "answer", e))
         row.pack_start(e, True, True, 0)
         self._mic(row, e)
-        row.pack_start(self._btn("Answer", "mail-send-symbolic", "Send this answer to the session",
+        row.pack_start(self._btn("Send answer", "mail-send-symbolic", "Send this answer to the session",
                        lambda: self.claim(s, it, "answer", e) if e.get_text().strip()
                        else self.say("Type an answer first.")), False, False, 0)
         row.pack_start(self._btn("I did it", "object-select-symbolic", "The session looks for "
@@ -778,16 +780,16 @@ class Sessions(Gtk.Window):
                  + ("" if s["id"] in self.live else " (waits until that session is open)"))
         self.after_claim()
 
-    def after_claim(self):
-        if not self.typing_answer():
+    def after_claim(self, mine=True):
+        if not (self.mic_active() if mine else self.typing_answer()):
             self.render_needs()
         self._nav_sig = None
         self.rebuild_nav()
 
     CLAIM_WORDS = {"queued": "⏳ waiting for its session to be open and free",
                    "asked": "🔎 sent, no reply yet", "received": "✅ answer received",
-                   "confirmed": "✅ confirmed", "cannot_check": "❔ can't be checked",
-                   "my_word": "✋ your word only", "not_done": "❌ not done"}
+                   "confirmed": "✅ session checked it", "cannot_check": "❔ can't be checked",
+                   "my_word": "✋ marked done by you", "not_done": "❌ not done"}
 
     def render_claims(self, st):
         rows = sorted(st["claims"].items(), key=lambda kv: kv[1]["when"], reverse=True)[:60]
@@ -807,17 +809,20 @@ class Sessions(Gtk.Window):
                  else self.by_id.get(c["sid"], {}).get("title", c["sid"][:8]))
             l.set_markup(f"{self.CLAIM_WORDS.get(c['state'], '')}: {_esc(c['item'])}"
                          + (f"\n<small>You: {_esc(c['text'])}</small>" if c["text"] else "")
+                         + (f"\n<small>Waiting because {_esc(c['why'])}</small>"
+                            if c["state"] == "queued" and c.get("why") else "")
                          + (f"\n<small>Session says: {_esc(c['evidence'])}</small>"
                             if c["evidence"] else "")
                          + f"\n<small><span alpha='60%'>{_esc(t[:60])}</span></small>")
             row.pack_start(l, True, True, 0)
             if c["state"] in claims.OPEN + ("not_done",):
-                row.pack_end(self._btn("Undo", None, "Put it back as it was",
+                row.pack_end(self._btn("Undo" if c["state"] == "queued" else "Stop tracking", None,
+                             "Put it back on your list. A message already sent can't be taken back",
                              lambda cid=cid: (claims.forget(cid), self.after_claim())),
                              False, False, 0)
             if c["how"] == "did" and c["state"] in ("queued", "asked", "cannot_check"):
-                row.pack_end(self._btn("My word only", None, "Stop checking; keep it marked as "
-                             "your word", lambda cid=cid: (claims.my_word(cid),
+                row.pack_end(self._btn("Mark as done by me", None, "Stop checking; keep it "
+                             "marked as done by you", lambda cid=cid: (claims.my_word(cid),
                                                            self.after_claim())), False, False, 0)
             if c["state"] in ("received", "confirmed", "cannot_check", "my_word"):
                 row.pack_end(self._btn("Clear", None, "Remove from this list",
@@ -845,12 +850,12 @@ class Sessions(Gtk.Window):
                     for sid, n in claims.deliver(live, handover.type_into):
                         GLib.idle_add(self.say, f"  ✉ sent {n} to "
                                       f"{self.by_id.get(sid, {}).get('title', sid[:8])[:50]}")
-                        GLib.idle_add(self.after_claim)
+                        GLib.idle_add(self.after_claim, False)
                 finally:
                     self._claims_busy = False
             threading.Thread(target=work, daemon=True).start()
         if changed:
-            self.after_claim()
+            self.after_claim(False)
 
     # ---- safe to retire? -----------------------------------------------------------------
 
@@ -870,7 +875,7 @@ class Sessions(Gtk.Window):
             GLib.idle_add(lambda: (self.show_retire(s, r), False)[1])    # once, not forever
         threading.Thread(target=work, daemon=True).start()
 
-    RETIRE_WORDS = {"safe": "✅ Looks safe to retire", "not yet": "❌ Not yet",
+    RETIRE_WORDS = {"clear": "✅ No problems found in these checks", "not yet": "❌ Not yet",
                     "look first": "❔ Look at these first"}
 
     def show_retire(self, s, r):
@@ -892,7 +897,7 @@ class Sessions(Gtk.Window):
                 l.set_selectable(True)
                 box.pack_start(l, False, False, 0)
         n = Gtk.Label(xalign=0, label="These are facts, not a promise: ideas that exist only in the "
-                      "conversation can't be spotted. Archiving keeps everything; the Bin "
+                      "conversation, and files made by commands, can't be spotted. Archiving keeps everything; the Bin "
                       f"deletes it after {BIN_DAYS} days. Nothing has been changed.")
         n.set_line_wrap(True)
         n.get_style_context().add_class("sb-dim")
@@ -928,7 +933,10 @@ class Sessions(Gtk.Window):
         pick = Gtk.ComboBoxText()
         for name, _t in opts:
             pick.append_text(name)
-        pick.connect("changed", lambda c: tv.get_buffer().set_text(opts[c.get_active()][1]))
+        pick.connect("changed", lambda c: (
+            tv.get_buffer().set_text(opts[c.get_active()][1]
+                                     or "Press Send to start Hand over and continue."),
+            tv.set_sensitive(opts[c.get_active()][1] is not None)))
         pick.set_active(0)
         box.pack_start(pick, False, False, 0)
         sw = Gtk.ScrolledWindow()
@@ -942,8 +950,11 @@ class Sessions(Gtk.Window):
         ok = d.run() == Gtk.ResponseType.OK
         b = tv.get_buffer()
         text = b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+        hand = opts[pick.get_active()][1] is None
         d.destroy()
-        if ok and text:
+        if ok and hand:
+            self.on_handover()
+        elif ok and text:
             self.send_to([s["id"]], text)
 
     # ---- Answers inbox: the to-do file -------------------------------------------------
@@ -993,6 +1004,18 @@ class Sessions(Gtk.Window):
             box.pack_start(self._todo_row(it), False, False, 0)
         box.show_all()
 
+    def _draft(self, e, key):
+        """Keep what is typed in e across redraws."""
+        e.set_text(self.drafts.get(key, ""))
+        e.connect("changed", lambda e: self.drafts.__setitem__(key, e.get_text())
+                  if e.get_text() else self.drafts.pop(key, None))
+
+    def mic_active(self):
+        def on(w):
+            return (hasattr(w, "sb_active") and w.sb_active()) or (
+                isinstance(w, Gtk.Container) and any(on(c) for c in w.get_children()))
+        return on(self.needs_box)
+
     def _mic(self, row, widget):
         b = mic.button(widget, self.say)
         if b:
@@ -1022,8 +1045,8 @@ class Sessions(Gtk.Window):
                 l2 = Gtk.Label(label="🔎 being checked")
                 l2.get_style_context().add_class("sb-dim")
                 row.pack_start(l2, False, False, 0)
-            row.pack_start(self._btn("My word only", None, "Can't be proven: mark it as your word",
-                           lambda: self.todo_do(todo.my_word, it, "your word only")),
+            row.pack_start(self._btn("Mark as done by me", None, "It can't be checked, or needn't be",
+                           lambda: self.todo_do(todo.my_word, it, "marked done by you")),
                            False, False, 0)
             row.pack_start(self._btn("Not done: reopen", "edit-undo-symbolic", "",
                            lambda: self.todo_do(todo.reopen, it, "reopened")), False, False, 0)
@@ -1033,13 +1056,21 @@ class Sessions(Gtk.Window):
                 row.pack_start(self._btn(f"Take default: {d[:40]}", "go-next-symbolic", d,
                                lambda: self.todo_do(todo.answer, it, "default taken",
                                                     "default, " + d)), False, False, 0)
-            e = Gtk.Entry(placeholder_text="Your answer (Enter to save)", hexpand=True)
+            e = Gtk.Entry(placeholder_text="Your answer (saved in your to-do list)", hexpand=True)
+            self._draft(e, ("todo", it["section"], it["raw"]))
             e.connect("activate", lambda e: e.get_text().strip() and self.todo_do(
                 todo.answer, it, "answered", e.get_text()))
             row.pack_start(e, True, True, 0)
             self._mic(row, e)
-            row.pack_start(self._btn("Done", "object-select-symbolic", "Tick it off",
-                           lambda: self.todo_do(todo.answer, it, "ticked", "done")), False, False, 0)
+            row.pack_start(self._btn("Save answer", "document-save-symbolic", "Save it in your "
+                           "to-do list. It is not sent to a session",
+                           lambda: self.todo_do(todo.answer, it, "answer saved", e.get_text())
+                           if e.get_text().strip() else self.say("Type an answer first.")),
+                           False, False, 0)
+            row.pack_start(self._btn("I did it", "object-select-symbolic", "Tick it; Claude can "
+                           "check it later. Anything typed is kept with it",
+                           lambda: self.todo_do(todo.answer, it, "ticked",
+                                                e.get_text().strip() or "done")), False, False, 0)
         v.pack_start(row, False, False, 0)
         return v
 
@@ -1079,9 +1110,10 @@ class Sessions(Gtk.Window):
         try:
             fn(TODO_FILE, it, *args)
             self.say(f"  ✓ {word}: {it['text'][:70]}")
+            self.drafts.pop(("todo", it["section"], it["raw"]), None)
         except (todo.Changed, OSError) as e:
             self.say(f"  ⚠ not saved: {e}")
-        if args and fn is todo.answer or not self.typing_answer():
+        if not self.mic_active():                    # drafts survive a redraw; speech wouldn't
             self.render_needs()
         self._nav_sig = None
         self.rebuild_nav()
@@ -1358,6 +1390,8 @@ class Sessions(Gtk.Window):
         c = context.read(s["path"])
         if not c:
             return ""
+        if c["pct"] is None:
+            return ""
         n = f"{c['pct']:.0f}%"
         if c["pct"] >= 95:
             return f'  <span foreground="{RED}"><b>{n} full</b></span>'
@@ -1428,10 +1462,19 @@ class Sessions(Gtk.Window):
         self.build_index_async()            # incremental: only new text is read
 
     def tick(self):
+        try:
+            self._tick()
+        except Exception as e:                        # one bad file must not stop the refresh
+            if str(e) != getattr(self, "_tick_err", None):
+                self._tick_err = str(e)
+                self.say(f"⚠ refresh problem: {e}")
+        return True
+
+    def _tick(self):
         """Every 5 s: refresh only who is open (cheap), not the whole index."""
         live = live_sessions()
         key = lambda d: {k: (v["remote"], v["status"]) for k, v in d.items()}
-        full = {k: round((context.read(self.by_id[k]["path"]) or {}).get("pct", 0))
+        full = {k: round((context.read(self.by_id[k]["path"]) or {}).get("pct") or 0)
                 for k in live if k in self.by_id}
         if key(live) != key(self.live) or full != getattr(self, "_full", full):
             self.live = live
@@ -1483,6 +1526,7 @@ class Sessions(Gtk.Window):
                 update_state(lambda st: st["lost"].update(ids=[]))
                 self.update_summary()
             else:
+                self.ui["banner_off"] = boot_time()   # until the next restart
                 self.banner.hide()
         elif lost:
             self.launch(lost)
@@ -1510,7 +1554,7 @@ class Sessions(Gtk.Window):
                                        f"{_esc(names + more)}")
             self.banner.show()
             self.banner_lbl.show()
-        elif todo:
+        elif todo and self.ui.get("banner_off") != boot_time():
             names = ", ".join(self.by_id[i]["title"][:30] for i in todo[:4])
             more = f" and {len(todo) - 4} more" if len(todo) > 4 else ""
             self.banner_lbl.set_markup(
@@ -1611,6 +1655,7 @@ class Sessions(Gtk.Window):
         from . import search as srch
 
         def work():
+            scrub_old_copies()
             r = srch.update(self.sessions)
             if r and r[0]:
                 GLib.idle_add(self.say, f"🔎 search index: {r[0]} session(s) updated "
@@ -1667,13 +1712,17 @@ class Sessions(Gtk.Window):
         else:
             self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
         if s["id"] in load_state()["handovers"]:
-            self.d_pills.pack_start(self._pill("🤝 writing its handover", "sb-warn"),
+            self.d_pills.pack_start(self._pill(
+                "🤝 part 2 didn't open" if load_state()["handovers"][s["id"]].get("failed")
+                else "🤝 writing its handover", "sb-warn"),
                                     False, False, 0)
         c = context.read(s["path"])
         if c:
             self.d_pills.pack_start(self._pill(
-                f"context {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
-                f"{c['window'] / 1000:,.0f}k)", "sb-warn" if c["pct"] >= 80 else "sb-closed"),
+                f"about {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
+                f"{c['window'] / 1000:,.0f}k)" if c["pct"] is not None else
+                f"{c['tokens'] / 1000:,.0f}k used; size not known for this model",
+                "sb-warn" if (c["pct"] or 0) >= 80 else "sb-closed"),
                 False, False, 0)
         if s.get("cwd") and not os.path.isdir(s["cwd"]):
             self.d_pills.pack_start(self._pill("⚠ folder not found", "sb-warn"), False, False, 0)
@@ -1985,6 +2034,8 @@ class Sessions(Gtk.Window):
             self.save_ui()
             self.destroy()
             return True
+        if isinstance(self.get_focus(), (Gtk.Editable, Gtk.TextView)):
+            return False                              # typing in a box is never a search
         return self.searchbar.handle_event(ev) if not self.search.has_focus() and \
             not ctrl and ev.string and ev.string.isprintable() and \
             k not in (Gdk.KEY_Return, Gdk.KEY_Delete) else False
@@ -2183,7 +2234,13 @@ class Sessions(Gtk.Window):
             self.say("Select one session to hand over.")
             return
         s = self.by_id[ids[0]]
-        if s["id"] in load_state()["handovers"]:
+        pend = load_state()["handovers"].get(s["id"])
+        if pend and pend.get("failed"):
+            if self.confirm(f"Part 2 of “{_esc(s['title'][:60])}” didn't open:\n{_esc(pend['failed'])}"
+                            "\n\nThe handover file is safe. Try again?", "Try again"):
+                update_state(lambda st: st["handovers"].get(s["id"], {}).pop("failed", None))
+            return
+        if pend:
             if self.confirm(f"“{_esc(s['title'][:60])}” is already writing its handover.\n\n"
                             "Stop waiting for it? Nothing is deleted.", "Stop waiting"):
                 update_state(lambda st: st["handovers"].pop(s["id"], None))
@@ -2213,8 +2270,8 @@ class Sessions(Gtk.Window):
         """Open part 2 for each handover that is complete and whose session has stopped."""
         for sid, h in load_state()["handovers"].items():
             s = self.by_id.get(sid)
-            if not s or live.get(sid, {}).get("status") in WORKING:
-                continue
+            if not s or h.get("failed") or (sid in live and live[sid]["status"] != "idle"):
+                continue                              # working, or stopped at a question
             if not handover.ready(h["path"])[0]:
                 continue
             mine = []                                   # taken once, even with two windows open
@@ -2225,6 +2282,10 @@ class Sessions(Gtk.Window):
             update_state(take)
             if mine:
                 ok, msg = handover.go_on(s, h["path"])
+                if not ok:                            # keep it, with a way to try again
+                    update_state(lambda st: st["handovers"].__setitem__(
+                        sid, dict(h, failed=msg or "unknown reason")))
+                    self.say("  Right-click the session and choose Hand over to try again.")
                 self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}. "
                          f"Handover: {h['path']}")
 

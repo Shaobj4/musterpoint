@@ -41,16 +41,20 @@ def connect():
                          "CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);")
         db.execute("PRAGMA user_version = 3")
         db.commit()
-    elif version < 3:                     # hide secrets already stored, then really erase them
-        hits = [(redact(t), i) for i, t in db.execute("SELECT rowid, text FROM msgs")
-                if redact(t) != t]
+    return db
+
+
+def _clean_old(db):
+    """Once, under the index lock: hide secrets already stored, then really erase them."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        hits = [(r, i) for i, t in db.execute("SELECT rowid, text FROM msgs")
+                for r in [redact(t)] if r != t]
         db.executemany("UPDATE msgs SET text=? WHERE rowid=?", hits)
         db.execute("INSERT INTO msgs(msgs) VALUES('optimize')")
         db.execute("PRAGMA user_version = 3")
         db.commit()
         db.execute("VACUUM")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    return db
 
 
 def _local_day(ts):
@@ -132,6 +136,7 @@ def update(sessions, progress=None, block=False):
         return None
     t0 = time.time()
     db = connect()
+    _clean_old(db)
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
     live_ids = {s["id"] for s in sessions}
     for sid in set(known) - live_ids:                        # binned / gone

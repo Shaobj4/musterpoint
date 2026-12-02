@@ -23,6 +23,7 @@ END = "END OF HANDOVER"
 SECTIONS = ["Asked for", "Decided and why", "Done", "Not finished",
             "Waiting on the user", "Warnings"]
 TAIL = 4 * 1024 * 1024
+QUIET = 30                        # seconds without a change before a file counts as final
 # How a transcript names a permission mode -> the option that sets it. Skipping every
 # permission check is never carried over without you choosing it again.
 MODES = {"default": "manual", "manual": "manual", "plan": "plan", "auto": "auto",
@@ -65,6 +66,21 @@ def request_text(path):
             "Then stop, and do no other work.")
 
 
+def _inside(pid, top):
+    """Is process pid the process top, or started (at any depth) by it?"""
+    for _ in range(40):
+        if pid == top:
+            return True
+        if pid <= 1:
+            return False
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
 def type_into(lv, text):
     """Type one line into an open session and press Enter. Returns (ok, message)."""
     pane = core._pane(lv)
@@ -76,10 +92,22 @@ def type_into(lv, text):
         return False, "it is asking you something, or its input box isn't empty; nothing typed"
     # One plain line: control characters would act as key presses.
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    q = subprocess.run(["tmux", "display-message", "-p", "-t", pane,
+                        "#{pane_in_mode} #{pane_pid}"], capture_output=True, text=True).stdout.split()
+    if len(q) != 2 or not q[1].isdigit():
+        return False, "its terminal couldn't be found"
+    if q[0] != "0":
+        return False, "its window is scrolled up; scroll to the bottom first"
+    if not _inside(lv["pid"], int(q[1])):
+        return False, "its terminal belongs to something else; nothing typed"
     r = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text])
     if r.returncode:
         return False, "the terminal didn't accept the text"
     time.sleep(1.0)
+    squash = lambda t: "".join(t.split())
+    seen = squash(core._screen(pane))
+    if squash(text)[-24:] not in seen and "[Pastedtext" not in seen:
+        return False, "the text didn't arrive whole, so Enter was not pressed; look at its window"
     subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
     return True, "asked"
 
@@ -102,8 +130,12 @@ def ready(path):
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
+        quiet = time.time() - os.stat(path).st_mtime
     except (OSError, ValueError):
         return False, "not written yet"
+    if quiet < QUIET:
+        return False, "just changed; waiting for it to settle"
+    text = re.sub(r"(?ms)^(```|~~~).*?^\1[^\n]*$", "", text)       # headings inside code don't count
     lines = [l.strip() for l in text.strip().split("\n")]
     if not lines or lines[-1].strip("*`#. ") != END:
         return False, "still being written"

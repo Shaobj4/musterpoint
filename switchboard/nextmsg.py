@@ -7,7 +7,8 @@ FULL = 80
 
 
 def suggest(s, lv, st=None):
-    """[(label, message)] for an open session, most useful first."""
+    """[(label, message)] for an open session, most useful first. A message of None
+    means: start Hand over and continue."""
     st = st or core.load_state()
     rec, _stale = core.cached_summary(s)
     summ = rec["summary"] if rec else {}
@@ -15,11 +16,8 @@ def suggest(s, lv, st=None):
     wait = [claims.clean(x, 160) for x in core.waiting_items(s, st)][:6]
     c = context.read(s["path"])
     out = []
-    if c and c["pct"] >= FULL:
-        out.append((f"Hand over ({c['pct']:.0f}% full)",
-                    "You are nearly out of context. Write a complete handover file: what was asked, "
-                    "decided and why, done, unfinished, and waiting on me. Check it against the "
-                    "conversation, tell me where it is, then stop."))
+    if c and c["pct"] is not None and c["pct"] >= FULL:
+        out.append((f"Hand over and continue (about {c['pct']:.0f}% full)", None))   # the real one
     if wait:
         out.append(("Ask me one at a time",
                     "Ask me what you are waiting on, one question at a time, each with your "

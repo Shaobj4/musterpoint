@@ -258,4 +258,5 @@ def main():
     if not sys.stdout.isatty():          # started at login: keep a log instead
         log = open(os.path.join(STATE, "watch.log"), "a", buffering=1)
         sys.stdout = sys.stderr = log
+    scrub_old_copies()
     Watcher().run()

@@ -7,6 +7,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 
 from .config import CFG
 
@@ -32,14 +33,37 @@ def available():
     return bool(b and m and os.access(b, os.X_OK) and os.path.isfile(m) and _recorder("x"))
 
 
+def _guarded(cmd, limit=LIMIT + 5):
+    """Stop cmd by itself at the limit, and if Switchboard dies."""
+    if shutil.which("timeout"):
+        cmd = ["timeout", "-s", "INT", "-k", "5", str(limit)] + cmd
+        if shutil.which("setpriv"):
+            cmd = ["setpriv", "--pdeathsig", "TERM"] + cmd
+    return cmd
+
+
+def _sweep():
+    """Delete recordings a crash left behind."""
+    d = tempfile.gettempdir()
+    for n in os.listdir(d):
+        p = os.path.join(d, n)
+        try:
+            if n.startswith("switchboard-voice-") and n.endswith(".wav") \
+                    and os.stat(p).st_uid == os.getuid() and time.time() - os.stat(p).st_mtime > 900:
+                os.unlink(p)
+        except OSError:
+            pass
+
+
 class Recording:
     """start(), then stop() for the text or cancel()."""
 
     def __init__(self):
+        _sweep()
         fd, self.path = tempfile.mkstemp(prefix="switchboard-voice-", suffix=".wav")   # 0600
         os.close(fd)
         try:
-            self.proc = subprocess.Popen(_recorder(self.path), stdin=subprocess.DEVNULL,
+            self.proc = subprocess.Popen(_guarded(_recorder(self.path)), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self._delete()
@@ -76,7 +100,7 @@ class Recording:
             if os.path.getsize(self.path) < 8000:
                 return False, "nothing was recorded (is the microphone on?)"
             return transcribe(self.path)
-        except OSError as e:
+        except Exception as e:                        # the button must always come back
             return False, str(e)
         finally:
             self._delete()
@@ -91,7 +115,8 @@ def transcribe(path):
         cmd.append("-ng")
         env["CUDA_VISIBLE_DEVICES"] = ""
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+        r = subprocess.run(_guarded(cmd, 600), capture_output=True, text=True, errors="replace",
+                           timeout=620, env=env)
     except subprocess.TimeoutExpired:
         return False, "turning speech into text took too long"
     text = r.stdout

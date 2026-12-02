@@ -43,7 +43,7 @@ def _git(folder, *args):
 
 
 def check(s, sessions, live, st=None):
-    """{"verdict": "safe" | "not yet" | "look first", "facts": [(mark, text)]}"""
+    """{"verdict": "clear" | "not yet" | "look first", "facts": [(mark, text)]}"""
     st = st or core.load_state()
     facts = []
     bad = lambda t: facts.append(("no", t))
@@ -74,8 +74,9 @@ def check(s, sessions, live, st=None):
     except OSError as e:
         files, cut = {}, False
         maybe(f"Its conversation couldn't be read: {e}")
-    tmp = [f for f in files if f.startswith(TEMP) and os.path.exists(f)]
-    gone = [f for f in files if not f.startswith(TEMP) and not os.path.exists(f)]
+    files = {os.path.realpath(f): t for f, t in files.items()}      # through linked folders
+    gone = [f for f in files if not os.path.exists(f)]
+    tmp = [f for f in files if f.startswith(TEMP) and f not in gone]
     if tmp:
         bad(f"{len(tmp)} of its files are in temporary folders and could vanish: "
             + ", ".join(core.short_dir(f) for f in tmp[:4]))
@@ -102,18 +103,24 @@ def check(s, sessions, live, st=None):
     for top in sorted(tops):
         try:
             mine = [os.path.relpath(f, top) for f in there if f.startswith(top + "/")]
+            kept = set((_git(top, "ls-files", "-z", "--", *mine[:200]) or "").split("\0")) \
+                if mine else set()
+            loose = [m for m in mine[:200] if m not in kept]
             dirty = _git(top, "status", "--porcelain", "--", *mine[:200]) if mine else ""
             ahead = _git(top, "rev-list", "--count", "@{u}..HEAD")
         except (OSError, subprocess.TimeoutExpired):
             maybe(f"{core.short_dir(top)}: git didn't answer.")
             continue
+        if loose:
+            bad(f"{core.short_dir(top)}: {len(loose)} of its files aren't in git at all (new or "
+                "ignored): " + ", ".join(loose[:4]))
         if dirty:
             bad(f"{core.short_dir(top)}: {len(dirty.splitlines())} of its files aren't committed.")
         if ahead is None:
             maybe(f"{core.short_dir(top)}: no backup copy (remote) is set for this branch.")
         elif ahead != "0":
             maybe(f"{core.short_dir(top)}: {ahead} commits haven't been pushed.")
-        elif not dirty:
+        elif not dirty and not loose and mine:
             ok(f"{core.short_dir(top)}: its files are committed and pushed (as last seen here).")
     later = [x for x in sessions if x["id"] != s["id"] and x.get("cwd") == s.get("cwd")
              and x["mtime"] > s["mtime"] + 3600 and x["size"] >= core.SMALL]
@@ -123,5 +130,5 @@ def check(s, sessions, live, st=None):
     days = (time.time() - s["mtime"]) / 86400
     (ok if days >= 14 else maybe)(f"Last used {core.ago(s['mtime'])}.")
     marks = {m for m, _t in facts}
-    return {"verdict": "not yet" if "no" in marks else "look first" if "?" in marks else "safe",
+    return {"verdict": "not yet" if "no" in marks else "look first" if "?" in marks else "clear",
             "facts": facts}

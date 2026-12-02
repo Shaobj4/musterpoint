@@ -167,8 +167,9 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 ## Privacy and safety
 
-- **Nothing leaves your machine.** No telemetry, no accounts, no network calls except to
-  the local model server you configure. (If you point `llm_url` at another computer,
+- **Switchboard itself sends nothing out.** No telemetry, no accounts, no network calls except
+  to the local model server you configure. Messages, answers, checks and handovers you send go to
+  your Claude sessions, and so to Anthropic, like anything you type there. (If you point `llm_url` at another computer,
   conversation text is sent there over plain HTTP: keep it on your own network.)
 - The reader shows conversations with page scripts off, no images loaded, raw HTML shown
   as text, and links opening in your normal browser, because conversations can contain

@@ -18,6 +18,7 @@ LOCKS = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.
 BOX = re.compile(r"^(\s*[-*]\s*\[)([ xX])(\]\s*)(.*)$")
 DEFAULT = re.compile(r"\bdefault\b(?:\s+is)?\s*[:=]\s*([^)\n]+)", re.I)
 UNCHECKED = "not checked yet"
+MARK = f"; {UNCHECKED})"
 KINDS = [("Decide", ("decide", "answer", "choose", "approve", "confirm", "tell", "your")),
          ("Type", ("type", "run", "install")),
          ("Play & try", ("play", "try", "test", "listen", "look", "watch", "open")),
@@ -52,18 +53,18 @@ def parse(text):
         else:
             cur = None
     for it in items:
-        it["text"] = " ".join(it.pop("body"))
+        it["text"] = " ".join(it.pop("body")).encode("utf-8", "replace").decode()
         plain = it["text"].replace("**", "").replace("`", "")
         it["kind"] = kind_of(plain)
         d = DEFAULT.search(plain)
         it["default"] = d.group(1).strip(" .?:") if d else ""
-        it["unchecked"] = it["done"] and UNCHECKED in it["raw"]
+        it["unchecked"] = it["done"] and it["raw"].rstrip().endswith(MARK)
     return items
 
 
 def load(path):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
             return parse(fh.read())
     except OSError:
         return []
@@ -82,8 +83,12 @@ def _change(path, item, make):
     real = os.path.realpath(path)                    # keep a symlinked file a symlink
     with _locked(real):
         st = os.stat(real)
-        with open(real, encoding="utf-8", newline="") as fh:
-            lines = fh.read().split("\n")
+        with open(real, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            raw = fh.read()
+        eol = "\r\n" if "\r\n" in raw else "\n"          # written back the way it was
+        if raw.replace("\r\n", "").count("\n") and eol == "\r\n":
+            raise Changed("the file mixes two kinds of line ending; nothing written")
+        lines = raw.split(eol)
         same = [p["line"] for p in parse("\n".join(lines))
                 if p["raw"] == item["raw"] and p["section"] == item["section"]]
         if item["line"] in same:
@@ -95,8 +100,9 @@ def _change(path, item, make):
         lines[n] = make(BOX.match(lines[n]))
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real))
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-                fh.write("\n".join(lines))
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape",
+                           newline="") as fh:
+                fh.write(eol.join(lines))
             os.chmod(tmp, st.st_mode & 0o7777)
             if os.stat(real).st_mtime_ns != st.st_mtime_ns:
                 raise Changed("the file was edited at the same moment; try again")
@@ -116,23 +122,30 @@ def answer(path, item, text):
     """Tick an item with your answer; it stays "not checked yet" until checked."""
     day = time.strftime("%-d %b")
     return _change(path, item, lambda m: f"{m[1]}x{m[3]}{m[4].rstrip()} "
-                   f"(answered {day}: {_note(text) or 'done'}; {UNCHECKED})")
+                   f"(answered {day}: {_note(text) or 'done'}"
+                   + (")" if item["kind"] == "Decide" else MARK))   # a decision needs no proof
+
+
+def _mark(line, word):
+    line = line.rstrip()
+    return line[:-len(MARK)] + f"; {word})" if line.endswith(MARK) else line
 
 
 def checked(path, item, proof=""):
     day = time.strftime("%-d %b")
-    return _change(path, item, lambda m: m[0].replace(
-        UNCHECKED, f"checked {day}" + (f": {_note(proof)}" if proof else "")))
+    return _change(path, item, lambda m: _mark(m[0], f"checked {day}"
+                                               + (f": {_note(proof)}" if proof else "")))
 
 
 def my_word(path, item):
-    return _change(path, item, lambda m: m[0].replace(UNCHECKED, "your word only"))
+    return _change(path, item, lambda m: _mark(m[0], "marked done by you"))
 
 
 def reopen(path, item, why=""):
     day = time.strftime("%-d %b")
 
     def make(m):
-        body = re.sub(r" \(answered [^()]*; " + UNCHECKED + r"\)", "", m[4])
+        body = m[4].rstrip()                         # your answer is kept, just not the mark
+        body = body[:-len(MARK)] + ")" if body.endswith(MARK) else body
         return f"{m[1]} {m[3]}{body} (reopened {day}{': ' + _note(why) if why else ''})"
     return _change(path, item, make)

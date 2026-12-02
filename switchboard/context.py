@@ -10,13 +10,17 @@ import os
 
 TAIL = 2_000_000
 BIG, SMALL_WINDOW = 1_000_000, 200_000
-SMALL_MODELS = ("haiku-4-5", "sonnet-4-5", "opus-4-5")
+BIG_MODELS = ("fable-5", "mythos-5", "opus-5", "opus-4-6", "opus-4-7", "opus-4-8", "sonnet-5",
+              "sonnet-4-6", "haiku-5")
+SMALL_MODELS = ("haiku-4", "sonnet-4", "opus-4", "claude-3")
 _cache = {}
 
 
 def window_for(model, tokens=0):
-    small = any(m in (model or "") for m in SMALL_MODELS)
-    return SMALL_WINDOW if small and tokens <= SMALL_WINDOW else BIG
+    """The window size, or 0 when it isn't known (a model not listed here)."""
+    if tokens > SMALL_WINDOW or any(m in (model or "") for m in BIG_MODELS):
+        return BIG
+    return SMALL_WINDOW if any(m in (model or "") for m in SMALL_MODELS) else 0
 
 
 def read(path):
@@ -31,7 +35,7 @@ def read(path):
     with open(path, "rb") as fh:
         fh.seek(max(0, st.st_size - TAIL))
         lines = fh.read().splitlines()
-    out = None
+    out, after = None, None
     for raw in reversed(lines):
         if b'"compact_boundary"' in raw:
             try:
@@ -40,8 +44,9 @@ def read(path):
                 d = {}
             if d.get("subtype") == "compact_boundary":     # older numbers no longer apply
                 n = (d.get("compactMetadata") or {}).get("postTokens")
-                out = {"tokens": n, "model": ""} if n else None
-                break
+                if not n:
+                    break
+                after = after or n                  # keep looking, only for the model's name
         if b'"usage"' not in raw:
             continue
         try:
@@ -55,10 +60,12 @@ def read(path):
         n = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
                                         "cache_creation_input_tokens", "output_tokens"))
         if n:
-            out = {"tokens": n, "model": msg.get("model") or ""}
+            out = {"tokens": after or n, "model": msg.get("model") or ""}
             break
+    if after and not out:
+        out = {"tokens": after, "model": ""}
     if out:
         out["window"] = window_for(out["model"], out["tokens"])
-        out["pct"] = min(100, 100 * out["tokens"] / out["window"])
+        out["pct"] = min(100, 100 * out["tokens"] / out["window"]) if out["window"] else None
     _cache[path] = (sig, out)
     return out
