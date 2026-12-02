@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+- **Answers and proof** (Needs you): type an answer and it goes to the session that asked.
+  "I did it" asks the session to look for proof: confirmed (with what it saw), not done
+  (the item comes back) or can't be checked. Sent only when a session is open and free.
+- **Answers inbox**: every open item in your to-do file, grouped by what it asks of you,
+  with its default one click away. Answered items can be checked by a new Claude session.
+- **Context meter**: how full each open session is (amber from 80%, red from 95%).
+- **Hand over and continue**: a session writes a complete handover file, then part 2
+  opens with the same folder, model, effort and permission mode.
+- **Next message**: suggestions based on the session; you edit and send them. **Send one
+  message to several** open sessions; busy ones are skipped and listed.
+- **Voice input** (optional, offline whisper.cpp): a microphone by the message boxes.
+- **Secrets hidden**: things shaped like keys and passwords are kept out of the search
+  index and of what the summary model reads.
+- **Crash banner** when several sessions close at the same moment, and **Safe to retire?**
+  (right-click): facts about an old session before you bin it.
+
 ## 0.4.3
 
 - **Archive and move its files** (right-click): moves a session's files out of Claude's

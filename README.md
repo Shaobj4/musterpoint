@@ -28,8 +28,13 @@ on the shoulder when a session needs you.
 - **Needs-you alerts**: a desktop notification the moment a session asks you something,
   or finishes a long job while you're in another window, with a **Show** button that
   brings its window forward.
-- **Needs you page**: every unanswered question from every session in one list. Tick
-  them off, or send them to a Markdown to-do file.
+- **Needs you page**: every unanswered question from every session, plus your to-do file.
+  Answer in place, take the default, or press "I did it" and the session looks for proof.
+- **Context meter** and **Hand over and continue**: see how full a session is; one click
+  has it write everything down and opens part 2 with the same settings.
+- **Next message** suggestions you edit and send, and **one message to many** sessions.
+- **Voice input** (optional): offline speech-to-text with whisper.cpp.
+- **Safe to retire?**: files, git state and open questions of an old session at a glance.
 - **Summaries by your local model**: what each session is about, what got done, what's
   still to do, what's waiting on you, plus a topic group. Kept fresh automatically.
 - **Today**: a daily digest across all sessions, written each morning.
@@ -130,6 +135,8 @@ slower, but games and other AI apps keep all the video memory.
 | `own_server_device` | `gpu` (default, fast) or `cpu` (normal memory, leaves the graphics card free). |
 | `terminal` | `auto`, or one of gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
+| `whisper_bin`, `whisper_model` | Optional voice input: a whisper.cpp `whisper-cli` program and a `.bin` model. |
+| `whisper_device` | `cpu` (default, leaves the graphics card alone) or `gpu`. |
 | `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/switchboard/archive`; can be another drive). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
