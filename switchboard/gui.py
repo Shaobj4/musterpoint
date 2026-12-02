@@ -801,7 +801,8 @@ class Sessions(Gtk.Window):
             l = Gtk.Label(xalign=0)
             l.set_line_wrap(True)
             l.set_selectable(True)
-            t = self.by_id.get(c["sid"], {}).get("title", c["sid"][:8])
+            t = ("your to-do list" if c["sid"] == claims.TODO
+                 else self.by_id.get(c["sid"], {}).get("title", c["sid"][:8]))
             l.set_markup(f"{self.CLAIM_WORDS.get(c['state'], '')}: {_esc(c['item'])}"
                          + (f"\n<small>You: {_esc(c['text'])}</small>" if c["text"] else "")
                          + (f"\n<small>Session says: {_esc(c['evidence'])}</small>"
@@ -830,6 +831,8 @@ class Sessions(Gtk.Window):
         changed = False
         for cid, c, v, ev in claims.collect():
             changed = True
+            if c["sid"] == claims.TODO:
+                self.todo_verdict(c, v, ev)
             self.say(f"  {self.CLAIM_WORDS[v]}: {c['item'][:60]} — {ev[:90]}")
         if not getattr(self, "_claims_busy", False) and any(
                 c["state"] == "queued" for c in claims.all_claims().values()):
@@ -919,6 +922,10 @@ class Sessions(Gtk.Window):
         if not ex.get_expanded() or box.get_children():
             return
         sec = None
+        if its[0]["unchecked"]:
+            box.pack_start(self._btn("Check these with Claude…", "system-search-symbolic",
+                           "Opens a new session that looks for proof of each one",
+                           lambda: self.check_todo(its)), False, False, 0)
         for it in its:
             if it["section"] != sec:
                 sec = it["section"]
@@ -946,8 +953,14 @@ class Sessions(Gtk.Window):
         v.pack_start(l, False, False, 0)
         row = Gtk.Box(spacing=6)
         if it["unchecked"]:
-            row.pack_start(self._btn("Checked: it's done", "object-select-symbolic", "",
-                           lambda: self.todo_do(todo.checked, it, "checked")), False, False, 0)
+            if any(c["sid"] == claims.TODO and c["item"] == it["raw"] and c["state"] == "asked"
+                   for c in claims.all_claims().values()):
+                l2 = Gtk.Label(label="🔎 being checked")
+                l2.get_style_context().add_class("sb-dim")
+                row.pack_start(l2, False, False, 0)
+            row.pack_start(self._btn("My word only", None, "Can't be proven: mark it as your word",
+                           lambda: self.todo_do(todo.my_word, it, "your word only")),
+                           False, False, 0)
             row.pack_start(self._btn("Not done: reopen", "edit-undo-symbolic", "",
                            lambda: self.todo_do(todo.reopen, it, "reopened")), False, False, 0)
         else:
@@ -965,13 +978,46 @@ class Sessions(Gtk.Window):
         v.pack_start(row, False, False, 0)
         return v
 
+    def check_todo(self, its):
+        busy = {c["item"] for c in claims.all_claims().values()
+                if c["sid"] == claims.TODO and c["state"] == "asked"}
+        its = [i for i in its if i["raw"] not in busy][:20]
+        if not its:
+            self.say("All of these are already being checked.")
+            return
+        if not self.confirm(f"Open a new Claude session to look for proof of {len(its)} "
+                            f"item{'s' if len(its) != 1 else ''}?\n\nIt is told to change "
+                            "nothing. It uses some of your Claude allowance.", "Check"):
+            return
+        ids, msg = claims.ask_about_todo(its)
+        ok, why = start_session({"cwd": HOME, "name": "Check my to-do answers", "remote": True,
+                                 "message": msg})
+        if not ok:
+            for i in ids:
+                claims.forget(i)
+        self.say(f"  {'🔎' if ok else '❌'} checking {len(its)} answered items — {why}")
+        self.render_needs()
+
+    def todo_verdict(self, c, v, ev):
+        """Write a to-do check's result into the file."""
+        it = next((i for i in todo.load(TODO_FILE) if i["raw"] == c["item"]
+                   and i["section"] == c.get("section", i["section"])), None)
+        if it is None:
+            self.say(f"  ⚠ that to-do line has changed since: {c['item'][:60]}")
+            return
+        if v == "confirmed":
+            self.todo_do(todo.checked, it, "confirmed", ev)
+        elif v == "not_done":
+            self.todo_do(todo.reopen, it, "not done, reopened", ev)
+
     def todo_do(self, fn, it, word, *args):
         try:
             fn(TODO_FILE, it, *args)
             self.say(f"  ✓ {word}: {it['text'][:70]}")
         except (todo.Changed, OSError) as e:
             self.say(f"  ⚠ not saved: {e}")
-        self.render_needs()
+        if args and fn is todo.answer or not self.typing_answer():
+            self.render_needs()
         self._nav_sig = None
         self.rebuild_nav()
 

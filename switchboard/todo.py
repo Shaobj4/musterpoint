@@ -119,9 +119,14 @@ def answer(path, item, text):
                    f"(answered {day}: {_note(text) or 'done'}; {UNCHECKED})")
 
 
-def checked(path, item):
+def checked(path, item, proof=""):
     day = time.strftime("%-d %b")
-    return _change(path, item, lambda m: m[0].replace(UNCHECKED, f"checked {day}"))
+    return _change(path, item, lambda m: m[0].replace(
+        UNCHECKED, f"checked {day}" + (f": {_note(proof)}" if proof else "")))
+
+
+def my_word(path, item):
+    return _change(path, item, lambda m: m[0].replace(UNCHECKED, "your word only"))
 
 
 def reopen(path, item, why=""):
