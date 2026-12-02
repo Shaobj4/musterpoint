@@ -1477,7 +1477,8 @@ def _tool_line(name, inp):
                 "prompt", "skill", "subagent_type"):
         v = inp.get(key)
         if isinstance(v, str) and v.strip():
-            return f"{name} — {v.strip().splitlines()[0][:160]}"
+            from .redact import redact       # hidden before cutting
+            return f"{name} — {redact(v).strip().splitlines()[0][:160]}"
     return name
 
 
