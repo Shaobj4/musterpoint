@@ -180,6 +180,8 @@ class Watcher:
 
     def step(self):
         live = {k: v for k, v in live_sessions().items() if v["kind"] == "interactive"}
+        note_lost(getattr(self, "prev_live", {}), live)     # a crash, seen with no window open
+        self.prev_live = live
         st = load_state()
         now = time.time()
         if set(live) - set(self.by_id):

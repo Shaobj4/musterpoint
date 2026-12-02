@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import claims, context, handover, mic, nextmsg, todo  # noqa: E402
+from . import claims, context, handover, mic, nextmsg, retire, todo   # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -165,7 +165,8 @@ class Sessions(Gtk.Window):
         self.banner_lbl.set_line_wrap(True)
         self.banner.get_content_area().add(self.banner_lbl)
         self.banner.add_button("Reopen them all", 1)
-        self.banner.connect("response", lambda *_: self.on_reopen())
+        self.banner.add_button("Dismiss", 2)
+        self.banner.connect("response", self.on_banner)
         self.banner.set_no_show_all(True)
         root.pack_start(self.banner, False, False, 0)
 
@@ -851,6 +852,58 @@ class Sessions(Gtk.Window):
         if changed:
             self.after_claim()
 
+    # ---- safe to retire? -----------------------------------------------------------------
+
+    def on_retire(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        s = self.by_id[ids[0]]
+        self.say(f"🧹 checking {s['title'][:50]}…")
+
+        def work():
+            try:
+                r = retire.check(s, self.sessions, live_sessions())
+            except Exception as e:
+                GLib.idle_add(self.say, f"  ❌ couldn't check: {e}")
+                return
+            GLib.idle_add(lambda: (self.show_retire(s, r), False)[1])    # once, not forever
+        threading.Thread(target=work, daemon=True).start()
+
+    RETIRE_WORDS = {"safe": "✅ Looks safe to retire", "not yet": "❌ Not yet",
+                    "look first": "❔ Look at these first"}
+
+    def show_retire(self, s, r):
+        d = Gtk.Dialog(title="Safe to retire?", transient_for=self, modal=False,
+                       use_header_bar=True)
+        d.set_default_size(580, 460)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        h = Gtk.Label(xalign=0)
+        h.set_line_wrap(True)
+        h.set_markup(f"<big><b>{self.RETIRE_WORDS[r['verdict']]}</b></big>\n{_esc(s['title'])}")
+        box.pack_start(h, False, False, 0)
+        for mark in ("no", "?", "ok"):
+            for m, t in r["facts"]:
+                if m != mark:
+                    continue
+                l = Gtk.Label(xalign=0, label={"no": "❌ ", "?": "❔ ", "ok": "✅ "}[m] + t)
+                l.set_line_wrap(True)
+                l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                l.set_selectable(True)
+                box.pack_start(l, False, False, 0)
+        n = Gtk.Label(xalign=0, label="These are facts, not a promise: ideas that exist only in the "
+                      "conversation can't be spotted. Archiving keeps everything; the Bin "
+                      f"deletes it after {BIN_DAYS} days. Nothing has been changed.")
+        n.set_line_wrap(True)
+        n.get_style_context().add_class("sb-dim")
+        box.pack_start(n, False, False, 6)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.add(box)
+        d.get_content_area().pack_start(sw, True, True, 0)
+        d.show_all()
+        return d
+
     # ---- suggested next message ----------------------------------------------------------
 
     def on_next(self):
@@ -1394,6 +1447,10 @@ class Sessions(Gtk.Window):
             if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
         self._full = full
+        if note_lost(getattr(self, "_prev_live", {}), live):
+            self.say("⚠ several sessions closed at the same moment: see the bar at the top.")
+            self.update_summary()
+        self._prev_live = live
         self.check_handovers(live)
         self.check_claims(live)
         # summaries written by the background helper: pick them up every ~30 s
@@ -1419,6 +1476,19 @@ class Sessions(Gtk.Window):
         self._nav_sig = None
         self.rebuild_nav()
 
+    def on_banner(self, _bar, resp):
+        lost = getattr(self, "_banner_lost", [])
+        if resp == 2:
+            if lost:
+                update_state(lambda st: st["lost"].update(ids=[]))
+                self.update_summary()
+            else:
+                self.banner.hide()
+        elif lost:
+            self.launch(lost)
+        else:
+            self.on_reopen()
+
     def update_summary(self):
         inter = {k: v for k, v in self.live.items() if v["kind"] == "interactive"}
         rc = sum(1 for v in inter.values() if v["remote"])
@@ -1430,7 +1500,17 @@ class Sessions(Gtk.Window):
         self.bin_btn.get_child().get_children()[-1].set_label(f"Bin ({n})" if n else "Bin")
         ids, how = before_reboot(self.sessions)
         todo = [i for i in ids if i not in self.live and i in self.by_id]
-        if todo:
+        lost = [i for i in lost_sessions(self.live) if i in self.by_id]
+        self._banner_lost = lost
+        if lost:
+            names = ", ".join(self.by_id[i]["title"][:30] for i in lost[:4])
+            more = f" and {len(lost) - 4} more" if len(lost) > 4 else ""
+            self.banner_lbl.set_markup(f"<b>{len(lost)} sessions closed at the same moment</b> "
+                                       f"— a crash, or a window shut with all its tabs:\n"
+                                       f"{_esc(names + more)}")
+            self.banner.show()
+            self.banner_lbl.show()
+        elif todo:
             names = ", ".join(self.by_id[i]["title"][:30] for i in todo[:4])
             more = f" and {len(todo) - 4} more" if len(todo) > 4 else ""
             self.banner_lbl.set_markup(
@@ -1672,6 +1752,11 @@ class Sessions(Gtk.Window):
                     t.get_style_context().add_class("sb-key")
                     self.d_sum.pack_start(t, False, False, 0)
                     para("\n".join(f"• {x}" for x in items))
+            if s["id"] in self.live and (real_items(sm.get("outstanding"))
+                                         or real_items(sm.get("waiting_on_you"))):
+                self.d_sum.pack_start(self._btn("Go through this list with the session…",
+                                      "mail-send-symbolic", "Opens a message you can change "
+                                      "before sending", self.on_next), False, False, 0)
             foot = Gtk.Box(spacing=8, margin_top=4)
             note = f"{rec.get('model', 'local model')} · {ago(rec['made_at'])}"
             if stale:
@@ -1975,6 +2060,7 @@ class Sessions(Gtk.Window):
             any(i in self.live for i in ids))
         add("🤝 Hand over and continue in a new session…", self.on_handover, one)
         add("Fork (open a copy to try another direction)", self.on_fork, one)
+        add("🧹 Safe to retire?", self.on_retire, one)
         add("Export to Markdown…", self.on_export, one)
         add("Copy resume command", self.copy_resume, one)
         add("Move to folder…", self.on_move, bool(ids))

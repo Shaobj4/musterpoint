@@ -344,6 +344,37 @@ def snapshot(live=None, sessions=None):
     return rec
 
 
+def note_lost(prev, live):
+    """Several sessions gone between two looks (seconds apart) means something closed
+    them together: a crash, or a terminal shut with all its tabs. Remember them, so
+    they can be reopened. Returns how many. Sessions Switchboard closes itself are
+    expected: see expect_closed()."""
+    gone = [k for k, v in prev.items() if k and k not in live and v.get("kind") == "interactive"]
+    if len(gone) < 2 or time.time() - load_state()["lost"].get("expected", 0) < 120:
+        return 0
+
+    def put(st):
+        old = st["lost"]
+        ids = old.get("ids", []) if old.get("boot") == boot_time() else []
+        st["lost"] = {"ids": ids + [g for g in gone if g not in ids], "when": time.time(),
+                      "boot": boot_time()}
+    update_state(put)
+    return len(gone)
+
+
+def expect_closed():
+    """Switchboard is about to close sessions on purpose."""
+    update_state(lambda st: st["lost"].update(expected=time.time()))
+
+
+def lost_sessions(live):
+    """Ids closed together during this boot and not open again."""
+    rec = load_state()["lost"]
+    if rec.get("boot") != boot_time():
+        return []
+    return [i for i in rec.get("ids", []) if i not in live]
+
+
 def before_reboot(sessions):
     """The sessions to bring back after a reboot, and how we know.
 
@@ -980,7 +1011,7 @@ def load_state():
     except (OSError, ValueError):
         st = {}
     for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
-                     ("dismissed", {}), ("handovers", {}), ("claims", {}),
+                     ("dismissed", {}), ("handovers", {}), ("claims", {}), ("lost", {}),
                      ("alerts", {"needs": True, "finished": True})):
         st.setdefault(k, empty)
     return st
@@ -1636,6 +1667,7 @@ def _alive(pid):
 
 def close_session(p):
     """Close one running session cleanly. Returns (ok, message)."""
+    expect_closed()
     pid = p["pid"]
     how = ""
     pane = p["tmux"].rsplit(".", 1)[-1] if "%" in p["tmux"] else ""
