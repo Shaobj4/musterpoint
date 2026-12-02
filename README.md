@@ -130,6 +130,7 @@ slower, but games and other AI apps keep all the video memory.
 | `own_server_device` | `gpu` (default, fast) or `cpu` (normal memory, leaves the graphics card free). |
 | `terminal` | `auto`, or one of gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
+| `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/switchboard/archive`; can be another drive). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
 ## Keyboard

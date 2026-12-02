@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.3
+
+- **Archive and move its files** (right-click): moves a session's files out of Claude's
+  folder into an archive folder (`archive_dir`, can be another drive), so it leaves
+  Claude's own /resume list; it stays readable and searchable under Archived, and
+  opening or Unarchive moves it back. "Archive (hide in Switchboard)" still just hides.
+- Right-click menu: Move to Bin (delete) now sits above the archive options
+- Fix: sidebar counts match the list (tiny sessions hidden from the list are no longer
+  counted, so "Not sorted yet" shows what you'll actually see)
+- Fix: sessions summarised before topic groups existed are now re-sorted (by
+  "Summarise and sort every session" and by the background helper)
+
 ## 0.4.2
 
 Fixes from a third Codex code review:

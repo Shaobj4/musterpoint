@@ -207,8 +207,15 @@ def all_sessions():
         cache = {}
     fresh, out = {}, []
     homes = load_homes()
-    for folder in os.listdir(PROJECTS) if os.path.isdir(PROJECTS) else []:
-        d = os.path.join(PROJECTS, folder)
+    places = [(PROJECTS, folder, False) for folder in
+              (os.listdir(PROJECTS) if os.path.isdir(PROJECTS) else [])]
+    # sessions archived with their files moved out: ARCHIVE/<id>/files/projects/<folder>/
+    for sid in (os.listdir(ARCHIVE) if os.path.isdir(ARCHIVE) else []):
+        pdir = os.path.join(ARCHIVE, sid, "files", "projects")
+        if SESSION_ID.match(sid) and os.path.isdir(pdir):
+            places += [(pdir, f, True) for f in os.listdir(pdir)]
+    for root, folder, in_archive in places:
+        d = os.path.join(root, folder)
         try:
             names = os.listdir(d)
         except OSError:
@@ -231,7 +238,8 @@ def all_sessions():
                     continue
             fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
             out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime,
-                            title=title_of(meta), cwd=home_of(meta, folder, homes)))
+                            title=title_of(meta), cwd=home_of(meta, folder, homes),
+                            in_archive=in_archive))
     os.makedirs(STATE, exist_ok=True)
     atomic_write(INDEX, json.dumps(fresh))
     st = load_state()
@@ -241,7 +249,7 @@ def all_sessions():
         if st["names"].get(s["id"]):
             s["title"] = st["names"][s["id"]]
         s["fav"] = s["id"] in fav
-        s["archived"] = s["id"] in arch
+        s["archived"] = s["id"] in arch or s["in_archive"]
         s["group"] = group_of(s["id"], st)
     return sorted(out, key=lambda s: s["mtime"], reverse=True)
 
@@ -414,6 +422,10 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False):
     Returns (ok, message)."""
     if not SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id"
+    if s.get("in_archive"):
+        ok, msg = unarchive_files(s["id"])
+        if not ok:
+            return False, "couldn't bring it back from the archive: " + msg
     cwd = s.get("cwd") or HOME
     if not os.path.isdir(cwd):
         return False, f"folder not found: {cwd} (is that drive plugged in?)"
@@ -711,6 +723,8 @@ def rehome(s, new_cwd, live=None):
     live = live_sessions() if live is None else live
     if s["id"] in live:
         return False, "it is open right now; close it first"
+    if s.get("in_archive"):
+        return False, "it is in the archive; unarchive it first"
     new_cwd = os.path.realpath(os.path.expanduser(new_cwd))
     if not os.path.isdir(new_cwd):
         return False, f"no such folder: {new_cwd}"
@@ -745,6 +759,8 @@ def rehome(s, new_cwd, live=None):
 
 CLAUDE_DIR = os.path.join(HOME, ".claude")
 BIN = os.path.join(HOME, ".local", "share", "switchboard", "bin")
+ARCHIVE = os.path.expanduser(CFG.get("archive_dir") or
+                             os.path.join(HOME, ".local", "share", "switchboard", "archive"))
 _private_dir(STATE)
 _private_dir(BIN)
 BIN_DAYS = 30
@@ -774,16 +790,19 @@ def du(path):
     return total
 
 
-def move_to_bin(s, live=None):
-    """Returns (ok, message)."""
+def _stash(s, root, live, what):
+    """Move every file Claude keeps for session s into root/<id>/files/... (laid out
+    as under ~/.claude) and record it in root/<id>/info.json. Returns (ok, message)."""
     live = live_sessions() if live is None else live
     if not UUID.match(s["id"]):
         return False, "not a session id"
     if s["id"] in live:
         return False, "it is open right now; close it first"
-    dest = os.path.join(BIN, s["id"])
+    if s.get("in_archive"):
+        return False, "it is in the archive; unarchive it first"
+    dest = os.path.join(root, s["id"])
     if os.path.exists(dest):
-        return False, "already in the Bin"
+        return False, f"already in the {what}"
     files = session_files(s)
     os.makedirs(os.path.join(dest, "files"))
     info = {"id": s["id"], "title": s["title"], "cwd": s.get("cwd", ""),
@@ -798,7 +817,67 @@ def move_to_bin(s, live=None):
         info["moved"].append(rel)
         with open(os.path.join(dest, "info.json"), "w") as fh:   # after every move
             json.dump(info, fh, indent=1)
-    return True, f"moved to the Bin ({len(files)} items, restorable for {BIN_DAYS} days)"
+    return True, f"{len(files)} items moved"
+
+
+def _unstash(sid, root, what):
+    """Move a session's files back from root/<id> to where they came from."""
+    if not UUID.match(sid):
+        return False, "not a session id"
+    dest = os.path.join(root, sid)
+    try:
+        with open(os.path.join(dest, "info.json")) as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return False, f"not in the {what}"
+    base = os.path.realpath(CLAUDE_DIR)
+    for r in info.get("moved", []):
+        if not os.path.realpath(os.path.join(CLAUDE_DIR, r)).startswith(base + os.sep):
+            return False, f"the {what} record points outside ~/.claude; nothing moved"
+    clash = [r for r in info["moved"] if os.path.lexists(os.path.join(CLAUDE_DIR, r))]
+    if clash:
+        return False, f"something already exists at ~/.claude/{clash[0]}; nothing moved"
+    for rel in info["moved"]:
+        src = os.path.join(dest, "files", rel)
+        if os.path.lexists(src):
+            target = os.path.join(CLAUDE_DIR, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.move(src, target)
+    shutil.rmtree(dest)
+    return True, "moved back"
+
+
+def move_to_bin(s, live=None):
+    """Returns (ok, message)."""
+    if s.get("in_archive"):
+        ok, msg = unarchive_files(s["id"])
+        if not ok:
+            return False, msg
+        # it's back under ~/.claude now: point at its file there before binning
+        rel = os.path.relpath(s["path"], os.path.join(ARCHIVE, s["id"], "files"))
+        s = dict(s, in_archive=False, path=os.path.join(CLAUDE_DIR, rel))
+    ok, msg = _stash(s, BIN, live, "Bin")
+    return (ok, f"moved to the Bin ({msg}, restorable for {BIN_DAYS} days)") if ok else (ok, msg)
+
+
+def archive_files(s, live=None):
+    """Archive a session AND move its files out of ~/.claude into the archive folder,
+    so it no longer shows in Claude's own /resume list. Reversible with unarchive."""
+    _private_dir(ARCHIVE)
+    ok, msg = _stash(s, ARCHIVE, live, "archive")
+    if ok:
+        update_state(lambda st: st["archived"].__contains__(s["id"])
+                     or st["archived"].append(s["id"]))
+        return True, f"archived, files moved to {short_dir(ARCHIVE)} ({msg})"
+    return ok, msg
+
+
+def unarchive_files(sid):
+    """Bring an archived session's files back into ~/.claude (and unhide it)."""
+    ok, msg = _unstash(sid, ARCHIVE, "archive")
+    if ok:
+        update_state(lambda st: st.__setitem__("archived", [x for x in st["archived"] if x != sid]))
+    return ok, msg
 
 
 def bin_items():
@@ -825,30 +904,9 @@ def bin_items():
 
 
 def restore(sid):
-    """Move a session's files back where they came from. Returns (ok, message)."""
-    if not UUID.match(sid):
-        return False, "not a session id"
-    dest = os.path.join(BIN, sid)
-    try:
-        with open(os.path.join(dest, "info.json")) as fh:
-            info = json.load(fh)
-    except (OSError, ValueError):
-        return False, "not in the Bin"
-    root = os.path.realpath(CLAUDE_DIR)
-    for r in info.get("moved", []):
-        if not os.path.realpath(os.path.join(CLAUDE_DIR, r)).startswith(root + os.sep):
-            return False, "the Bin record points outside ~/.claude; nothing moved"
-    clash = [r for r in info["moved"] if os.path.lexists(os.path.join(CLAUDE_DIR, r))]
-    if clash:
-        return False, f"something already exists at ~/.claude/{clash[0]}; nothing moved"
-    for rel in info["moved"]:
-        src = os.path.join(dest, "files", rel)
-        if os.path.lexists(src):
-            target = os.path.join(CLAUDE_DIR, rel)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.move(src, target)
-    shutil.rmtree(dest)
-    return True, "restored"
+    """Move a session's files back from the Bin. Returns (ok, message)."""
+    ok, msg = _unstash(sid, BIN, "Bin")
+    return (True, "restored") if ok else (False, msg)
 
 
 def delete_forever(sid):
@@ -1265,6 +1323,13 @@ def cached_summary(s):
     except (OSError, ValueError):
         return None, True
     return rec, rec.get("size") != s["size"]
+
+
+def needs_summary(s):
+    """True if a session has no summary, has grown since, or its summary predates
+    topic groups (so it was never sorted)."""
+    rec, stale = cached_summary(s)
+    return stale or not (rec and rec["summary"].get("group"))
 
 
 def summarise(s, timeout=600):

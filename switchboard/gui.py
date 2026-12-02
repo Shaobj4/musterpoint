@@ -442,7 +442,9 @@ class Sessions(Gtk.Window):
 
     def nav_rows(self):
         """(key, label, count, section) for the sidebar."""
-        vis = [s for s in self.sessions if not s["archived"]]
+        small = self.show_small.get_active()
+        vis = [s for s in self.sessions if not s["archived"]          # same rules as the list
+               and (small or s["size"] >= SMALL or s["id"] in self.live)]
         st = load_state()
         needs = self.needs_count(st)
         rows = [("all", "🗂  All sessions", len(vis), "Views"),
@@ -1301,7 +1303,7 @@ class Sessions(Gtk.Window):
             busy = self._sum_running and getattr(self, "_sum_doing", None) == s["id"]
             self.render_summary(s, busy=busy)
             rec, stale = cached_summary(s)
-            if stale and self.auto_sum.get_active() and not busy:
+            if needs_summary(s) and self.auto_sum.get_active() and not busy:
                 self.request_summary(s["id"])
 
     # ---- summary (local model) ---------------------------------------------------------
@@ -1376,7 +1378,9 @@ class Sessions(Gtk.Window):
         self.d_sum.show_all()
 
     def on_summarise_all(self):
-        todo = [s for s in self.sessions if s["size"] >= SMALL and cached_summary(s)[1]]
+        small = self.show_small.get_active()
+        todo = [s for s in self.sessions if not s["archived"] and (small or s["size"] >= SMALL)
+                and needs_summary(s)]
         if not todo:
             self.say("Every session already has an up-to-date summary.")
             return
@@ -1637,14 +1641,20 @@ class Sessions(Gtk.Window):
         gi_.set_submenu(sub)
         gi_.set_sensitive(bool(ids))
         m.append(gi_)
+        m.append(Gtk.SeparatorMenuItem())
+        add("🗑 Move to Bin (delete)   Delete", self.on_bin, bool(ids))
         allarch = ids and all(self.by_id[i]["archived"] for i in ids)
-        add("Unarchive" if allarch else "🗄 Archive (hide)", self.on_archive, bool(ids))
+        if allarch:
+            add("Unarchive", self.on_archive, True)
+        else:
+            add("🗄 Archive (hide in Switchboard)", self.on_archive, bool(ids))
+            add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
+                bool(ids))
         m.append(Gtk.SeparatorMenuItem())
         add("Fork (open a copy to try another direction)", self.on_fork, one)
         add("Export to Markdown…", self.on_export, one)
         add("Copy resume command", self.copy_resume, one)
         add("Move to folder…", self.on_move, bool(ids))
-        add("Move to Bin   Delete", self.on_bin, bool(ids))
         m.show_all()
         return m
 
@@ -1728,11 +1738,39 @@ class Sessions(Gtk.Window):
             return
         on = not all(self.by_id[i]["archived"] for i in ids)
 
+        if not on:
+            for i in ids:
+                if self.by_id[i].get("in_archive"):
+                    ok, msg = unarchive_files(i)
+                    self.say(f"  🗄 {self.by_id[i]['title'][:50]} — "
+                             + ("files moved back into Claude's list" if ok else msg))
+
         def fn(st):
             a = set(st["archived"])
             a.update(ids) if on else a.difference_update(ids)
             st["archived"] = sorted(a)
         self._apply(ids, fn, f"  🗄 {'archived' if on else 'unarchived'}: {len(ids)}")
+
+    def on_archive_files(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id and i not in self.live
+               and not self.by_id[i].get("in_archive")]
+        if not ids:
+            self.say("Select closed sessions to archive (open ones need closing first).")
+            return
+        listing = "\n".join(f"  • {_esc(self.by_id[i]['title'][:70])}" for i in ids[:12])
+        if not self.confirm(
+                f"Archive {len(ids)} session{'s' if len(ids) != 1 else ''} and move "
+                f"{'their' if len(ids) != 1 else 'its'} files to "
+                f"<b>{_esc(short_dir(ARCHIVE))}</b>?\n\n{listing}\n\n"
+                "They leave Claude's own /resume list, but stay readable and searchable "
+                "in Switchboard (Archived). Opening or Unarchive moves them back.",
+                "Archive and move"):
+            return
+        live = live_sessions()
+        for i in ids:
+            ok, msg = archive_files(self.by_id[i], live)
+            self.say(f"  🗄 {self.by_id[i]['title'][:50]} — {msg}")
+        self.reload()
 
     def on_group(self, g):
         ids = [i for i in self.selected_ids() if i in self.by_id]

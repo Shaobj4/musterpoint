@@ -43,6 +43,9 @@ DEFAULTS = {
     # Terminal to open sessions in: auto, gnome-terminal, konsole, xfce4-terminal,
     # kitty, alacritty, wezterm, tilix, mate-terminal, x-terminal-emulator.
     "terminal": "auto",
+    # Where "Archive and move files" puts sessions (blank = ~/.local/share/switchboard/archive).
+    # Can be another drive; archived sessions show in Switchboard while it's reachable.
+    "archive_dir": "",
     # Optional Markdown checklist file: "send to my to-do list" adds "- [ ] item".
     "todo_file": "",
     # Topic groups the local model sorts sessions into: name -> short hint.
