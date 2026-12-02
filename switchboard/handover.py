@@ -74,7 +74,9 @@ def type_into(lv, text):
         return False, "it is busy working; try again when it has finished"
     if lv["status"] == "waiting" or not core._input_box_empty(core._screen(pane)):
         return False, "it is asking you something, or its input box isn't empty; nothing typed"
-    r = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", " ".join(text.split())])
+    # One plain line: control characters would act as key presses.
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    r = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text])
     if r.returncode:
         return False, "the terminal didn't accept the text"
     time.sleep(1.0)

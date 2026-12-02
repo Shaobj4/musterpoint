@@ -980,7 +980,7 @@ def load_state():
     except (OSError, ValueError):
         st = {}
     for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
-                     ("dismissed", {}), ("handovers", {}),
+                     ("dismissed", {}), ("handovers", {}), ("claims", {}),
                      ("alerts", {"needs": True, "finished": True})):
         st.setdefault(k, empty)
     return st
@@ -1036,6 +1036,8 @@ def waiting_items(s, st):
     if not rec:
         return []
     done = set(st["dismissed"].get(s["id"], []))
+    done |= {c["item"] for c in st["claims"].values()
+             if c["sid"] == s["id"] and c["state"] != "not_done"}
     return [x for x in real_items(rec["summary"].get("waiting_on_you")) if x not in done]
 
 
