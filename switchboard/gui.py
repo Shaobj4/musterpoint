@@ -1774,6 +1774,8 @@ class Sessions(Gtk.Window):
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
                 bool(ids))
         m.append(Gtk.SeparatorMenuItem())
+        add("✉ Send a message to the open ones…", self.on_send,
+            any(i in self.live for i in ids))
         add("🤝 Hand over and continue in a new session…", self.on_handover, one)
         add("Fork (open a copy to try another direction)", self.on_fork, one)
         add("Export to Markdown…", self.on_export, one)
@@ -1819,6 +1821,73 @@ class Sessions(Gtk.Window):
             return
         ok, msg = open_session(s, fork=True)
         self.say(f"  🍴 fork of {s['title'][:50]} — {msg}")
+
+    # ---- one message to several open sessions ------------------------------------------
+
+    READY_MADE = ["Please pause: write a note of where you are and what is left, then stop.",
+                  "Please carry on.",
+                  "Where are you up to? Answer in three lines, then wait.",
+                  "List everything that is waiting on me, each with your default."]
+
+    def on_send(self):
+        ids = [i for i in self.selected_ids() if i in self.live and i in self.by_id]
+        if not ids:
+            self.say("Select one or more OPEN sessions (● open) first.")
+            return
+        d = Gtk.Dialog(title="Send a message", transient_for=self, modal=True,
+                       use_header_bar=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Send", Gtk.ResponseType.OK).get_style_context().add_class(
+            "suggested-action")
+        d.set_default_size(560, 420)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        l = Gtk.Label(xalign=0)
+        l.set_line_wrap(True)
+        l.set_markup("Typed into each session ticked below. One that is busy, is asking you "
+                     "something or has half-typed text is <b>skipped</b>.")
+        box.pack_start(l, False, False, 0)
+        e = Gtk.Entry(placeholder_text="Your message")
+        e.connect("activate", lambda *_: e.get_text().strip() and d.response(Gtk.ResponseType.OK))
+        pick = Gtk.ComboBoxText()
+        pick.append_text("Ready-made messages…")
+        for t in self.READY_MADE:
+            pick.append_text(t)
+        pick.set_active(0)
+        pick.connect("changed", lambda c: c.get_active() > 0
+                     and e.set_text(self.READY_MADE[c.get_active() - 1]))
+        box.pack_start(pick, False, False, 0)
+        box.pack_start(e, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        ticks = []
+        for i in ids:
+            c = Gtk.CheckButton(label=self.by_id[i]["title"][:70], active=True)
+            lst.pack_start(c, False, False, 0)
+            ticks.append((i, c))
+        sw.add(lst)
+        box.pack_start(sw, True, True, 0)
+        d.get_content_area().pack_start(box, True, True, 0)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        text, to = e.get_text().strip(), [i for i, c in ticks if c.get_active()]
+        d.destroy()
+        if ok and text and to:
+            self.send_to(to, text)
+
+    def send_to(self, ids, text):
+        self.say(f"✉ sending to {len(ids)} session{'s' if len(ids) != 1 else ''}: {text[:70]}")
+
+        def work():
+            sent = 0
+            for i in ids:
+                lv = live_sessions().get(i)             # looked up fresh for each one
+                ok, msg = handover.type_into(lv, text) if lv else (False, "no longer open")
+                sent += ok
+                t = self.by_id.get(i, {}).get("title", i[:8])
+                GLib.idle_add(self.say, f"  {'✅' if ok else '⏭ skipped'} {t[:50]} — {msg}")
+            GLib.idle_add(self.say, f"✉ sent to {sent} of {len(ids)}.")
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- hand over and continue --------------------------------------------------------
 
