@@ -1490,6 +1490,13 @@ class Sessions(Gtk.Window):
             if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
         self._full = full
+        # a fork, a part 2 or a session started elsewhere: read the list again
+        new = [k for k, v in live.items() if k and k not in self.by_id
+               and v["kind"] == "interactive"]
+        if new and time.time() - getattr(self, "_reloaded", 0) > 20:
+            self._reloaded = time.time()
+            self.reload()
+        self.check_summaries()
         if note_lost(getattr(self, "_prev_live", {}), live):
             self.say("⚠ several sessions closed at the same moment: see the bar at the top.")
             self.update_summary()
@@ -1501,6 +1508,25 @@ class Sessions(Gtk.Window):
         if self._ticks % 6 == 0:
             self.refresh_groups()
         return True
+
+    def check_summaries(self):
+        """Redraw what shows summaries when the helper has written a new one. Waits while
+        you are typing, so nothing moves under you."""
+        try:
+            sig = {e.name: e.stat().st_mtime_ns for e in os.scandir(SUMMARY_DIR)}
+        except OSError:
+            sig = {}
+        old = getattr(self, "_sum_sig", None)
+        if old is None or sig == old or self.typing_answer():
+            self._sum_sig = sig if old is None else old
+            return
+        self._sum_sig = sig
+        self._sum_shown = None
+        self.show_details()
+        self._nav_sig = None
+        self.rebuild_nav()
+        if self.view_key == "needs":
+            self.render_needs()
 
     def refresh_groups(self):
         """Pick up groups/summaries the helper has written since, without a full reload."""

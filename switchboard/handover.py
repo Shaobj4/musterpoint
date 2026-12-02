@@ -154,6 +154,10 @@ def go_on(s, path, extra="", start_session=None):
     done, why = ready(path)
     if not done:
         return False, "the handover isn't complete: " + why
+    if not os.path.exists(s["path"]):                # it was archived, and reopening moved it
+        s = next((x for x in core.all_sessions() if x["id"] == s["id"]), None)
+        if s is None:
+            return False, "the earlier conversation's file couldn't be found"
     o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=True,
              name=part_name(s["title"]))
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "

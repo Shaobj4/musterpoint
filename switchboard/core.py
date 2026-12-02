@@ -45,6 +45,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -509,11 +510,15 @@ def _launch(claude, title, cwd, tag, use_tmux=None, tab_tmux=True):
     if use_tmux:
         if subprocess.run(["tmux", "has-session", "-t", TMUX_SESSION],
                           capture_output=True).returncode != 0:
-            subprocess.run(["tmux", "new-session", "-d", "-s", TMUX_SESSION,
-                            "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude])
+            r = subprocess.run(["tmux", "new-session", "-d", "-s", TMUX_SESSION,
+                                "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude],
+                               capture_output=True, text=True)
         else:
-            subprocess.run(["tmux", "new-window", "-t", TMUX_SESSION,
-                            "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude])
+            r = subprocess.run(["tmux", "new-window", "-t", TMUX_SESSION,
+                                "-n", "sb-" + tag, "-c", tmux_safe(cwd), claude],
+                               capture_output=True, text=True)
+        if r.returncode:
+            return False, "tmux couldn't open it: " + ((r.stderr or "").strip()[:120] or "no reason given")
         return True, f"opened in tmux session '{TMUX_SESSION}'"
     # The tab stays open after Claude exits, so an error message stays readable.
     script = (f"{claude}; echo; echo '[Claude has exited. Close this tab when done.]'; "
@@ -1112,32 +1117,44 @@ def add_to_todo(title, item):
     session, newest at the top (after the file's first lines). Returns a message."""
     if not TODO_FILE:
         return "no to-do file set (\"todo_file\" in ~/.config/switchboard/config.json)"
-    try:
-        text = open(TODO_FILE).read()
-    except OSError:
-        text = "# To do\n\n"
-    item = " ".join(str(item).split())               # one line per item
-    title = " ".join(str(title).split())
-    head = f"## {title} (from Switchboard)"
-    line = f"- [ ] {item}"
-    if line in text:
-        return "already on your to-do list"
-    if head in text:
-        i = text.index(head) + len(head)
-        j = text.find("\n", i) + 1
-        text = text[:j] + line + "\n" + text[j:]
-    else:
-        k = text.find("\n## ")
-        k = len(text) if k < 0 else k + 1
-        text = text[:k] + f"{head}\n{line}\n\n" + text[k:]
+    from . import todo
     real = os.path.realpath(TODO_FILE)               # keep a symlinked file a symlink
-    with open(real + ".tmp", "w") as fh:
-        fh.write(text)
-    try:
-        os.chmod(real + ".tmp", os.stat(real).st_mode & 0o7777)
-    except OSError:
-        pass
-    os.replace(real + ".tmp", real)
+    with todo._locked(real):                         # the same lock answers are written under
+        try:
+            with open(real, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                raw = fh.read()
+            mode = os.stat(real).st_mode & 0o7777
+        except FileNotFoundError:
+            raw, mode = "# To do\n\n", 0o600
+        except OSError as e:
+            return f"not saved: {e}"
+        eol = "\r\n" if "\r\n" in raw else "\n"
+        text = raw.replace("\r\n", "\n")
+        if eol == "\r\n" and text.count("\n") != raw.count("\r\n"):
+            return "not saved: the file mixes two kinds of line ending"
+        item = " ".join(str(item).split())           # one line per item
+        title = " ".join(str(title).split())
+        head = f"## {title} (from Switchboard)"
+        line = f"- [ ] {item}"
+        if line in text.split("\n"):
+            return "already on your to-do list"
+        rows = text.split("\n")
+        if head in rows:
+            rows.insert(rows.index(head) + 1, line)
+        else:
+            k = next((n for n, r in enumerate(rows) if r.startswith("## ")), len(rows))
+            rows[k:k] = [head, line, ""]
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape",
+                           newline="") as fh:
+                fh.write(eol.join(rows))
+            os.chmod(tmp, mode)
+            os.replace(tmp, real)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
     return "added to your to-do list"
 
 
