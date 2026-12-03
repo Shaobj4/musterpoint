@@ -293,6 +293,7 @@ def all_sessions():
                             title=title_of(meta), cwd=home_of(meta, folder, homes),
                             in_archive=in_archive))
     from . import agents
+    agents.FOLDERS.update(m["cwd"] for m in out if m.get("cwd"))
     try:
         agents.sync()
     except Exception:                                # another agent's files must never

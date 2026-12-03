@@ -389,7 +389,7 @@ class Sessions(Gtk.Window):
                          f"({BIN_DAYS} days to restore)   Delete", self.on_bin)):
                     hb.pack_start(self._icon(icon, tip, cb))
             if self.layout == "clean" and len(self.agents_here) > 1:
-                hb.pack_start(self.agent_switch())
+                hb.pack_start(self.agent_switch() if len(self.agents_here) <= 4 else self.agent_pick())
             menu = Gtk.MenuButton()
             menu.add(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
             menu.set_tooltip_text("Main menu")

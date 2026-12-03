@@ -8,13 +8,14 @@ gi.require_version("Gdk", "3.0")
 import cairo                                        # noqa: E402
 from gi.repository import Gdk                       # noqa: E402
 
-LOOK = {"claude": ("#c8643c", "star"), "codex": ("#16876b", "hex"), "opencode": ("#3c6fd0", "code")}
+LOOK = {"claude": ("#c8643c", "star"), "codex": ("#16876b", "hex"), "opencode": ("#3c6fd0", "code"),
+        "goose": ("#6b6f76", "drop"), "qwen": ("#7a52c7", "diamond"), "crush": ("#c43d78", "heart"),
+        "aider": ("#2f8f9d", "plus")}
 _made = {}
 
 
 def badge(agent, size=18):
-    """A square picture: an orange star (Claude), a green hexagon (Codex), blue angle
-    brackets (OpenCode)."""
+    """A square picture with its own colour and simple shape."""
     if (agent, size) in _made:
         return _made[(agent, size)]
     colour, shape = LOOK.get(agent, ("#777777", ""))
@@ -47,6 +48,24 @@ def badge(agent, size=18):
             c.move_to(*pts[0])
             c.line_to(*pts[1])
             c.line_to(*pts[2])
+    elif shape == "drop":
+        c.arc(10, 11.6, 3.9, math.radians(-35), math.radians(215))
+        c.line_to(10, 4.2)
+        c.close_path()
+    elif shape == "diamond":
+        for k, (x, y) in enumerate(((10, 4), (16, 10), (10, 16), (4, 10))):
+            (c.line_to if k else c.move_to)(x, y)
+        c.close_path()
+    elif shape == "heart":
+        c.move_to(10, 15.6)
+        c.curve_to(2.6, 10.4, 4.6, 4.6, 10, 7.6)
+        c.curve_to(15.4, 4.6, 17.4, 10.4, 10, 15.6)
+        c.close_path()
+    elif shape == "plus":
+        c.move_to(10, 4.6)
+        c.line_to(10, 15.4)
+        c.move_to(4.6, 10)
+        c.line_to(15.4, 10)
     c.stroke()
     pb = Gdk.pixbuf_get_from_surface(surf, 0, 0, px, px).scale_simple(size, size, 2)
     _made[(agent, size)] = pb

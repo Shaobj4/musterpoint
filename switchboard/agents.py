@@ -1,30 +1,42 @@
-"""Other coding agents beside Claude Code: Codex and OpenCode.
+"""Other coding agents beside Claude Code: Codex, OpenCode, Goose, Qwen Code, Crush, Aider.
 
 Their chats are read (never changed) and kept as small private copies in Claude's own
 layout, with secrets hidden, so the list, search, reader and summaries work on them.
 Each gets its own made-up id, so it can never be mistaken for a Claude session.
 """
 
+import calendar
 import fcntl
 import glob
+import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
+import urllib.parse
 import uuid
 
 from . import core
 from .redact import redact
 
-NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}
+NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "goose": "Goose",
+         "qwen": "Qwen", "crush": "Crush", "aider": "Aider"}
 DIR = os.path.join(core.STATE, "agents")
 CODEX = os.environ.get("CODEX_HOME") or os.path.join(core.HOME, ".codex")
 OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(
     core.HOME, ".local", "share"), "opencode", "opencode.db")
+_DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(core.HOME, ".local", "share")
+GOOSE_DB = os.path.join(_DATA, "goose", "sessions", "sessions.db")
+QWEN = os.path.join(core.HOME, ".qwen", "projects")
+CRUSH_LIST = os.path.join(_DATA, "crush", "projects.json")
+AIDER_FILE = ".aider.chat.history.md"
+FOLDERS = set()                   # your project folders, where Aider keeps its chats
 SPACE = uuid.UUID("5f0c2f6e-6a52-4c0e-9d0b-7c1f5a3d2e10")
 EVERY = 20                        # seconds between looks for changes
 MAX_TEXT = 60_000
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$")
 SHAPE = 2                         # raise when what is copied changes
 _last = [0.0]
 
@@ -57,7 +69,7 @@ def program(agent):
 
 def available():
     """Agents that can be started here, Claude first."""
-    return ["claude"] + [a for a in ("codex", "opencode") if program(a)]
+    return ["claude"] + [a for a in NAMES if a != "claude" and program(a)]
 
 
 def _iso(ms):
@@ -220,7 +232,215 @@ def _opencode():
             (lambda real=real, t=title, c=cwd: _opencode_lines(real, t or "", c or ""))
 
 
-SOURCES = {"codex": _codex, "opencode": _opencode}
+# ---- Goose: one database -----------------------------------------------------------------
+
+def _db(path):
+    return sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=3)
+
+
+def _when(v):
+    """Seconds, from a number (seconds or milliseconds) or a date and time in UTC."""
+    if isinstance(v, (int, float)):
+        return v / 1000 if v > 1e11 else float(v)
+    try:
+        return float(calendar.timegm(time.strptime(str(v)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")))
+    except ValueError:
+        return 0.0
+
+
+def _goose_lines(real, title, cwd):
+    if title and title != "working folder":
+        yield {"type": "ai-title", "aiTitle": redact(title), "cwd": cwd}
+    db = _db(GOOSE_DB)
+    try:
+        rows = db.execute("SELECT role, content_json, created_timestamp, metadata_json FROM messages "
+                          "WHERE session_id=? ORDER BY id", (real,)).fetchall()
+    finally:
+        db.close()
+    for role, content, when, meta in rows:
+        try:
+            parts, m = json.loads(content), json.loads(meta or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(parts, list) or (isinstance(m, dict) and m.get("userVisible") is False):
+            continue
+        model = ((m.get("inference") or {}).get("requestedModel") or "") if isinstance(m, dict) else ""
+        ts = _iso(_when(when) * 1000)
+        for c in parts:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "text" and (c.get("text") or "").strip():
+                yield _user(c["text"], ts, cwd) if role == "user" else _reply(c["text"], ts, cwd, model)
+            elif c.get("type") == "toolRequest":
+                v = ((c.get("toolCall") or {}).get("value") or {}) if isinstance(c.get("toolCall"), dict) else {}
+                yield _tool(v.get("name") or "tool", json.dumps(v.get("arguments") or "")[:400], ts, cwd)
+
+
+def _goose():
+    if not os.path.isfile(GOOSE_DB):
+        return
+    db = _db(GOOSE_DB)
+    try:
+        rows = db.execute("SELECT id, name, working_dir, updated_at FROM sessions WHERE "
+                          "parent_session_id IS NULL AND session_type='user'").fetchall()
+        count = dict(db.execute("SELECT session_id, count(*) FROM messages GROUP BY 1"))
+    finally:
+        db.close()
+    for real, name, cwd, upd in rows:
+        if isinstance(real, str) and SAFE_ID.match(real):
+            yield real, [str(upd), count.get(real, 0), name], _when(upd), \
+                (lambda r=real, n=name or "", c=cwd or "": _goose_lines(r, n, c))
+
+
+# ---- Qwen Code: one .jsonl per chat ------------------------------------------------------
+
+def _qwen_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for l in fh:
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("type") not in ("user", "assistant"):
+                continue
+            msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+            cwd, ts = d.get("cwd") or "", d.get("timestamp") or ""
+            for p in msg.get("parts") or []:
+                if not isinstance(p, dict):
+                    continue
+                if isinstance(p.get("text"), str) and p["text"].strip() and not p.get("thought"):
+                    if d["type"] == "user":
+                        if d.get("provenance") in (None, "real_user"):
+                            yield _user(p["text"], ts, cwd)
+                    else:
+                        yield _reply(p["text"], ts, cwd, os.path.basename(str(d.get("model") or "")))
+                elif isinstance(p.get("functionCall"), dict):
+                    f = p["functionCall"]
+                    yield _tool(f.get("name") or "tool", json.dumps(f.get("args") or "")[:400], ts, cwd)
+
+
+def _qwen():
+    for f in glob.glob(os.path.join(QWEN, "*", "chats", "*.jsonl")):
+        real = os.path.basename(f)[:-len(".jsonl")]
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        if core.SESSION_ID.match(real):
+            yield real, [st.st_size, st.st_mtime], st.st_mtime, (lambda f=f: _qwen_lines(f))
+
+
+# ---- Crush: a database in each project ---------------------------------------------------
+
+def _crush_lines(dbp, real, title, cwd):
+    if title:
+        yield {"type": "ai-title", "aiTitle": redact(title), "cwd": cwd}
+    db = _db(dbp)
+    try:
+        rows = db.execute("SELECT role, parts, model, created_at FROM messages WHERE session_id=? "
+                          "ORDER BY created_at, rowid", (real,)).fetchall()
+    finally:
+        db.close()
+    for role, parts, model, when in rows:
+        try:
+            parts = json.loads(parts)
+        except (ValueError, TypeError):
+            continue
+        ts = _iso(_when(when) * 1000)
+        for p in parts if isinstance(parts, list) else []:
+            d = p.get("data") if isinstance(p, dict) and isinstance(p.get("data"), dict) else {}
+            if p and p.get("type") == "text" and (d.get("text") or "").strip():
+                if role == "user":
+                    yield _user(d["text"], ts, cwd)
+                elif role == "assistant":
+                    yield _reply(d["text"], ts, cwd, model or "")
+            elif p and p.get("type") == "tool_call":
+                yield _tool(d.get("name") or "tool", d.get("input") or "", ts, cwd)
+
+
+def _crush():
+    try:
+        with open(CRUSH_LIST, encoding="utf-8") as fh:
+            projects = json.load(fh).get("projects") or []
+    except (OSError, ValueError, AttributeError):
+        return
+    for pr in projects:
+        if not isinstance(pr, dict):
+            continue
+        cwd, dbp = pr.get("path") or "", os.path.join(pr.get("data_dir") or "", "crush.db")
+        if not os.path.isfile(dbp):
+            continue
+        try:
+            db = _db(dbp)
+            try:
+                rows = db.execute("SELECT id, title, updated_at, message_count FROM sessions WHERE "
+                                  "parent_session_id IS NULL").fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            raise
+        for real, title, upd, n in rows:
+            if isinstance(real, str) and SAFE_ID.match(real):
+                yield real, [str(upd), n, title], _when(upd), \
+                    (lambda d=dbp, r=real, t=title or "", c=cwd: _crush_lines(d, r, t, c))
+
+
+# ---- Aider: one text file in each project, holding every chat ------------------------------
+
+def _aider_chats(text):
+    """[(when it started, its text)]"""
+    bits = re.split(r"(?m)^# aider chat started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)[ \t]*$", text)
+    return list(zip(bits[1::2], bits[2::2]))
+
+
+def _aider_lines(start, text, cwd):
+    ts = start.replace(" ", "T")
+    kind, buf = "", []
+
+    def flush():
+        t = "\n".join(buf).strip()
+        if not t:
+            return None
+        return {"u": _user, "a": _reply}[kind](t, ts, cwd) if kind in "ua" and kind else \
+            _tool("Aider", t, ts, cwd)
+    for l in text.split("\n"):
+        k, t = ("u", l[5:]) if l.startswith("#### ") else ("t", l[2:]) if l.startswith("> ") else ("a", l)
+        if not l.strip() and kind:
+            k, t = kind if kind != "u" else "a", l
+        if k != kind:
+            x = flush()
+            if x and kind != "t":                    # its own notices are not part of the chat
+                yield x
+            kind, buf = k, []
+        buf.append(t.rstrip())
+    x = flush()
+    if x and kind != "t":
+        yield x
+
+
+def _aider():
+    for folder in sorted(FOLDERS):
+        f = os.path.join(folder, AIDER_FILE)
+        try:
+            st = os.stat(f)
+            if not os.path.isfile(f) or st.st_size > 60_000_000:
+                continue
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                chats = _aider_chats(fh.read())
+        except OSError:
+            continue
+        for n, (start, text) in enumerate(chats):
+            last = n == len(chats) - 1
+            try:
+                when = st.st_mtime if last else time.mktime(time.strptime(start, "%Y-%m-%d %H:%M:%S"))
+            except (ValueError, OverflowError):
+                when = st.st_mtime
+            yield f"{f}#{start}#{n}", [len(text), hashlib.sha256(text.encode()).hexdigest()[:16]], when, \
+                (lambda s=start, t=text, c=folder: _aider_lines(s, t, c))
+
+
+SOURCES = {"codex": _codex, "opencode": _opencode, "goose": _goose, "qwen": _qwen, "crush": _crush,
+           "aider": _aider}
 
 
 def sync(force=False):
@@ -297,8 +517,17 @@ def command(agent, real="", message="", model=""):
     if agent == "codex":
         argv = [p] + (["resume", real] if real else []) + (["-m", model] if model else [])
         return argv + (["--", message] if message else []), ""
+    if agent == "qwen":
+        return [p] + (["--resume", real] if real else []) + (["--model", model] if model else []) + (
+            ["--prompt-interactive", message] if message else []), ""
     if message:
-        return None, "OpenCode can't be given a first message from here: type it when it opens"
+        return None, f"{NAMES[agent]} can't be given a first message from here: type it when it opens"
+    if agent == "goose":
+        return [p, "session"] + (["--resume", "--session-id", real] if real else []), ""
+    if agent == "crush":
+        return [p] + (["--session", real] if real else []), ""
+    if agent == "aider":                              # it can only go back to a folder's latest chat
+        return [p] + (["--restore-chat-history"] if real else []) + (["--model", model] if model else []), ""
     return [p] + (["--session", real] if real else []) + (["--model", model] if model else []), ""
 
 
@@ -313,7 +542,7 @@ def live():
             args = [a.decode("utf-8", "replace") for a in open(p, "rb").read().split(b"\0")]
         except OSError:
             continue
-        names = [os.path.basename(a) for a in args[:2]]
+        names = [os.path.basename(a) for a in args[:3]]
         for real in want.keys() & set(args):
             a, sid = want[real]
             if a in names and sid not in out:
