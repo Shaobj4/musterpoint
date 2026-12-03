@@ -1000,10 +1000,12 @@ def rehome(s, new_cwd, live=None):
             _place(src, dst, lambda s=src, d=dst: done.append((s, d)))   # across drives: noted first
             if len(done) == before:
                 done.append((src, dst))
-        homes = load_homes()
-        homes[s["id"]] = new_cwd
         os.makedirs(STATE, exist_ok=True)
-        atomic_write(HOMES, json.dumps(homes, indent=1))
+        with open(HOMES + ".lock", "w") as lk:       # two windows: one after the other
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            homes = load_homes()
+            homes[s["id"]] = new_cwd
+            atomic_write(HOMES, json.dumps(homes, indent=1))
     except OSError as e:
         stuck = []
         for src, dst in reversed(done):              # put everything back where it was
@@ -1123,6 +1125,17 @@ def _place(src, target, placing):
     _drop(src)
 
 
+def _belongs(rel):
+    """May a session file live at ~/.claude/<rel>? Its top folder (projects, say) may be a
+    link to another drive, but nothing may lead out of that."""
+    parts = rel.split(os.sep)
+    if os.path.isabs(rel) or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+        return False
+    at = os.path.realpath(os.path.join(CLAUDE_DIR, rel))
+    return any(at.startswith(os.path.realpath(b) + os.sep)
+               for b in (CLAUDE_DIR, os.path.join(CLAUDE_DIR, parts[0])))
+
+
 def _stash(s, root, live, what):
     """Move every file Claude keeps for session s into root/<id>/files/... (laid out
     as under ~/.claude) and record it in root/<id>/info.json. Returns (ok, message)."""
@@ -1140,6 +1153,10 @@ def _stash(s, root, live, what):
     if os.path.exists(dest):
         return False, f"already in the {what}"
     files = session_files(s)
+    odd = [p for p in files if not _belongs(os.path.relpath(p, CLAUDE_DIR))]
+    if odd:
+        return False, (f"{short_dir(odd[0])} is reached through a link, so it couldn't be put back "
+                       "later; nothing moved")
     os.makedirs(os.path.join(dest, "files"))
     info = {"id": s["id"], "title": s["title"], "cwd": s.get("cwd", ""),
             "deleted_at": time.time(), "size": sum(du(p) if os.path.isdir(p)
@@ -1173,9 +1190,8 @@ def _unstash(sid, root, what):
             info = json.load(fh)
     except (OSError, ValueError):
         return False, f"not in the {what}"
-    base = os.path.realpath(CLAUDE_DIR)
     for r in info.get("moved", []):
-        if not os.path.realpath(os.path.join(CLAUDE_DIR, r)).startswith(base + os.sep):
+        if not isinstance(r, str) or not _belongs(r):
             return False, f"the {what} record points outside ~/.claude; nothing moved"
     here = lambda r: os.path.join(dest, "files", r)
     home = lambda r: os.path.join(CLAUDE_DIR, r)

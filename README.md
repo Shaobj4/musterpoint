@@ -32,11 +32,16 @@ on the shoulder when a session needs you.
 - **Needs you page**: every unanswered question from every session, plus your to-do file.
   Answer in place, take the default, or press "I did it" and the session looks for proof.
 - **Context meter** and **Hand over and continue**: see how full a session is; one click
-  has it write everything down and opens part 2 with the same settings.
+  has it write everything down and opens part 2 with the same settings. If it is busy,
+  Switchboard waits and asks when it is free.
 - **Next message** suggestions you edit and send, and **one message to many** sessions.
 - **Voice input** (optional): offline speech-to-text with whisper.cpp.
-- **Codex and OpenCode too**: their sessions in the same list, search and reader.
-- **Chat view**: follow and answer an open session inside the window.
+- **Pick up the next step** a session's last message names, after you say yes. Commands other
+  than `claude` are only typed into a terminal for you, never run.
+- **Codex, OpenCode, Goose, Qwen Code, Crush and Aider too**: their chats in the same list,
+  search and reader.
+- **Chat view**: follow and answer an open session inside the window, see what it is doing now,
+  and preview the files it made.
 - **Family tree**: see which sessions continue older ones.
 - **Phone page** (off by default): see your sessions and open them from your phone, over your
   own Tailscale network, with a passcode. It can't type into or delete anything.
@@ -61,7 +66,7 @@ on the shoulder when a session needs you.
   reboot**: close everything cleanly, reboot, and reopen it all after you log in.
 - **Usage**: tokens written and read per day and per session, counted from your own
   session files.
-- **21 themes** from the most popular editor themes (GitHub, One Dark, Dracula,
+- **51 themes**, some like paper, from the most popular editor themes (GitHub, One Dark, Dracula,
   Catppuccin, Tokyo Night, Nord, Gruvbox, Solarized, Monokai, Rosé Pine, Everforest,
   Kanagawa, Night Owl, Ayu, Synthwave '84, High Contrast…), or follow your desktop.
 

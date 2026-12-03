@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0
+
+- **Goose, Qwen Code, Crush and Aider** join Claude, Codex and OpenCode in the list, search and
+  reader. Their chats are only read. (Aider can only reopen a folder's newest chat.)
+- **Live activity line**: what an open session is doing, for how long, and in which folder.
+- **Files panel** in the chat: what a session made, with a preview, and Open with.
+- **Pick up the next step**: when a session's last message says "Read this handover" or gives a
+  `claude` command, one button starts it after your Yes. Any other command is only typed into a
+  new terminal; it runs when you press Enter there.
+- **Handovers you can see**: a strip at the top shows each one. A busy session is asked when it is
+  free, and a failure offers Try again.
+- Messages keep their line breaks, spaces and tabs.
+- Greyed-out menu items are dim in every theme.
+- Fixed: messages beginning with "<" were hidden (the search index is rebuilt once); an odd line in
+  a file could stop the whole list loading; big moves froze the window; one device's wrong phone
+  passcodes locked out the others; "Safe to retire?" checked only the first 200 files; new words
+  weren't searchable without the helper; a handover could be lost if opening part 2 failed.
+
 ## 0.7.2
 
 - **Hand over** is one window: "Do it all for me" (the session writes the handover, it is
