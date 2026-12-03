@@ -4,7 +4,8 @@
 
 <p align="center"><b>A desktop switchboard for all your Claude Code sessions.</b><br>
 See which ones need you, what each was doing, and get back to any of them in one click.<br>
-Summaries come from a local model, so nothing leaves your machine.</p>
+Answer them in place, hand a full one over to a fresh session, and open any of them from your phone.<br>
+Summaries come from a local model on your own machine.</p>
 
 <p align="center"><i>Unofficial community tool. Not affiliated with or endorsed by Anthropic.</i></p>
 
@@ -138,6 +139,7 @@ slower, but games and other AI apps keep all the video memory.
 | `terminal` | `auto`, or one of gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
 | `whisper_bin`, `whisper_model` | Optional voice input: a whisper.cpp `whisper-cli` program and a `.bin` model. |
+| `phone_port` | Port for the phone page (default 8788; the page is off until you switch it on). |
 | `whisper_device` | `cpu` (default, leaves the graphics card alone) or `gpu`. |
 | `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/switchboard/archive`; can be another drive). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
@@ -183,6 +185,10 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 - Switchboard depends on Claude Code's internal files, which aren't a public API and may
   change. If an update breaks something, please open an issue.
+- A check of "I did it", even with a second opinion, is useful evidence, not proof.
+- Hiding secrets works on recognisable shapes; an ordinary password can be missed.
+- Sending messages, answers and handovers needs sessions opened by Switchboard (in tmux).
+- The phone page needs Tailscale and is new; it has had little real-world use.
 - Tested on one setup (Linux Mint, Cinnamon, X11). Reports from other desktops are
   very welcome.
 
@@ -190,7 +196,7 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 `switchboard --help` lists everything: `--list`, `--summarise ID`, `--digest`,
 `--reopen`, `--delete/--restore ID`, `--move ID FOLDER`, `--phone-on/--phone-off ID`,
-`--watch/--stop-watch` and more.
+`--watch/--stop-watch`, `--phone-page/--stop-phone-page` and more.
 
 Try it without touching your own sessions:
 

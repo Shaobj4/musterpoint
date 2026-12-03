@@ -6,6 +6,7 @@
   what happens next; the envelope is now "Add to my to-do list", and an item is only hidden
   once it has really been saved there.
 - Greyed-out menu options say why.
+- The details panel is no longer cut off in a narrow window.
 
 ## 0.6.0
 

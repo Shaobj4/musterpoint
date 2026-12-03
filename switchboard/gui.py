@@ -1312,7 +1312,7 @@ class Sessions(Gtk.Window):
 
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         self.d_fields = {}
-        for r, key in enumerate(("Folder", "Last active", "Size", "Session ID")):
+        for r, key in enumerate(("Folder", "Last active", "Size", "Context", "Session ID")):
             k = Gtk.Label(label=key.upper(), xalign=1)
             k.get_style_context().add_class("sb-key")
             v = Gtk.Label(xalign=0, selectable=True)
@@ -1338,19 +1338,21 @@ class Sessions(Gtk.Window):
             self.d_prompts.append((k, v))
 
         acts = Gtk.Box(spacing=6, margin_top=6)
+        acts2 = Gtk.Box(spacing=6)                   # two rows, so a narrow panel isn't cut off
         self.d_open = self._btn("Open", "media-playback-start-symbolic", "", self.on_open,
                                 "suggested-action")
         acts.pack_start(self.d_open, False, False, 0)
         acts.pack_start(self._btn("Read", "accessories-text-editor-symbolic",
                                   "Read the conversation without opening the session   Space",
                                   self.on_read), False, False, 0)
-        acts.pack_start(self._btn("Hand over", "go-jump-symbolic",
+        acts2.pack_start(self._btn("Hand over", "go-jump-symbolic",
                                   "The session writes everything down, then part 2 opens with "
                                   "the same settings", self.on_handover), False, False, 0)
-        acts.pack_start(self._btn("Copy resume command", "edit-copy-symbolic",
+        acts2.pack_start(self._btn("Copy resume command", "edit-copy-symbolic",
                                   "Copies:  cd <folder> && claude --resume <id>",
                                   self.copy_resume), False, False, 0)
         box.pack_start(acts, False, False, 0)
+        box.pack_start(acts2, False, False, 0)
         self.d_empty = Gtk.Label(xalign=0)
         self.d_empty.set_line_wrap(True)
         self.d_empty.set_max_width_chars(36)
@@ -1862,13 +1864,12 @@ class Sessions(Gtk.Window):
                 else "🤝 writing its handover", "sb-warn"),
                                     False, False, 0)
         c = context.read(s["path"])
-        if c:
-            self.d_pills.pack_start(self._pill(
-                f"about {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
-                f"{c['window'] / 1000:,.0f}k)" if c["pct"] is not None else
-                f"{c['tokens'] / 1000:,.0f}k used; size not known for this model",
-                "sb-warn" if (c["pct"] or 0) >= 80 else "sb-closed"),
-                False, False, 0)
+        if c and c["pct"] is not None and c["pct"] >= 80:
+            self.d_pills.pack_start(self._pill(f"{c['pct']:.0f}% full", "sb-warn"), False, False, 0)
+        self.d_fields["Context"].set_text(
+            "" if not c else f"about {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
+            f"{c['window'] / 1000:,.0f}k)" if c["pct"] is not None else
+            f"{c['tokens'] / 1000:,.0f}k used (this model's size isn't known)")
         if s.get("cwd") and not os.path.isdir(s["cwd"]):
             self.d_pills.pack_start(self._pill("⚠ folder not found", "sb-warn"), False, False, 0)
         self.d_pills.show_all()
@@ -1948,7 +1949,7 @@ class Sessions(Gtk.Window):
                     para("\n".join(f"• {x}" for x in items))
             if s["id"] in self.live and (real_items(sm.get("outstanding"))
                                          or real_items(sm.get("waiting_on_you"))):
-                self.d_sum.pack_start(self._btn("Go through this list with the session…",
+                self.d_sum.pack_start(self._btn("Go through this list…",
                                       "mail-send-symbolic", "Opens a message you can change "
                                       "before sending", self.on_next), False, False, 0)
             foot = Gtk.Box(spacing=8, margin_top=4)
