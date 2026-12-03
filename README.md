@@ -76,6 +76,10 @@ on the shoulder when a session needs you.
 | **Search** | **Usage** |
 | ![Search](docs/screenshots/search.png) | ![Usage](docs/screenshots/usage.png) |
 
+| Chat, with the files it made | Pick up the next step |
+|---|---|
+| ![Chat](docs/screenshots/chat.png) | ![Pick up the next step](docs/screenshots/next-step.png) |
+
 | New session: where | New session: how |
 |---|---|
 | ![New session, step 1](docs/screenshots/new-session-where.png) | ![New session, step 2](docs/screenshots/new-session-how.png) |
