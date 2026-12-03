@@ -25,6 +25,7 @@ OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(
 SPACE = uuid.UUID("5f0c2f6e-6a52-4c0e-9d0b-7c1f5a3d2e10")
 EVERY = 20                        # seconds between looks for changes
 MAX_TEXT = 60_000
+SHAPE = 2                         # raise when what is copied changes
 _last = [0.0]
 
 
@@ -72,9 +73,11 @@ def _user(text, ts, cwd):
                                                                    "content": _clip(text)}}
 
 
-def _reply(text, ts, cwd):
-    return {"type": "assistant", "timestamp": ts, "cwd": cwd,
-            "message": {"role": "assistant", "content": [{"type": "text", "text": _clip(text)}]}}
+def _reply(text, ts, cwd, model=""):
+    msg = {"role": "assistant", "content": [{"type": "text", "text": _clip(text)}]}
+    if isinstance(model, str) and model:
+        msg["model"] = model[:80]
+    return {"type": "assistant", "timestamp": ts, "cwd": cwd, "message": msg}
 
 
 def _tool(name, what, ts, cwd):
@@ -120,12 +123,12 @@ def _codex_names():
 
 
 def _codex_lines(path, meta, name):
-    cwd = meta["cwd"]
+    cwd, model = meta["cwd"], ""
     if name:
         yield {"type": "ai-title", "aiTitle": redact(name), "cwd": cwd}
     with open(path, encoding="utf-8", errors="replace") as fh:
         for l in fh:
-            if '"response_item"' not in l:
+            if '"response_item"' not in l and '"turn_context"' not in l:
                 continue
             try:
                 d = json.loads(l)
@@ -133,6 +136,8 @@ def _codex_lines(path, meta, name):
                 continue
             p = d.get("payload") or {}
             ts = d.get("timestamp") or ""
+            if d.get("type") == "turn_context" and isinstance(p, dict):
+                model = p.get("model") or model
             if d.get("type") != "response_item" or not isinstance(p, dict):
                 continue
             if p.get("type") == "message":
@@ -145,7 +150,7 @@ def _codex_lines(path, meta, name):
                     if not text.startswith(("<", "# AGENTS.md")):
                         yield _user(text, ts, cwd)
                 elif p.get("role") == "assistant":
-                    yield _reply(text, ts, cwd)
+                    yield _reply(text, ts, cwd, model)
             elif p.get("type") in ("custom_tool_call", "function_call"):
                 yield _tool(p.get("name") or "tool", p.get("input") or p.get("arguments") or "",
                             ts, cwd)
@@ -190,7 +195,8 @@ def _opencode_lines(real, title, cwd):
         elif kind == "assistant":
             for c in d.get("content") or []:
                 if isinstance(c, dict) and c.get("type") == "text" and (c.get("text") or "").strip():
-                    yield _reply(c["text"], ts, cwd)
+                    yield _reply(c["text"], ts, cwd, (d.get("model") or {}).get("id")
+                                 if isinstance(d.get("model"), dict) else "")
                 elif isinstance(c, dict) and c.get("type") in ("tool", "tool-call", "tool_use"):
                     yield _tool(c.get("name") or c.get("tool") or "tool", c.get("title") or "", ts, cwd)
         elif kind == "shell" and d.get("command"):
@@ -242,6 +248,7 @@ def sync(force=False):
                 sid = our_id(agent, real)
                 seen.add(sid)
                 old = idx.get(sid)
+                mark = [SHAPE] + mark                 # a new SHAPE makes every copy again once
                 if old and old["mark"] == mark and os.path.exists(_copy(agent, sid)):
                     continue
                 try:

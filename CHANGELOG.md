@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2
+
+- **Hand over** is one window: "Do it all for me" (the session writes the handover, it is
+  checked, part 2 opens) or a handover file you already have, with a note for part 2.
+- The Size column shows the model too (not in Compact). The tool badge shows only under All.
+- Tools that aren't installed are greyed out. "Tiny test sessions" is now "Very short sessions".
+- Fixed: a folder move across drives that fails while cleaning up is put back whole; Settings
+  kept in the Sidebar layout; a slow step's result appears in the chat when it arrives.
+
 ## 0.7.1
 
 - Chat view and reader: steps in a row share one fold (Hidden, Folded or Shown in full), and

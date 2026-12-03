@@ -129,7 +129,7 @@ class Chat(Gtk.Box):
         self.s, self.sig = s, None
         self.gen += 1
         gen = self.gen
-        self.pos = None
+        self.pos, self.known = None, set()
         self.title.set_markup(f"<b>{GLib.markup_escape_text(s['title'][:80])}</b>")
         self.note.set_text("")
         self.show_state()
@@ -140,12 +140,12 @@ class Chat(Gtk.Box):
         t = getattr(self.win, "theme", None)
         if t:
             cols = (t["bg"], t["fg"], t["accent"])
-        path = s["path"]
+        path, known = s["path"], self.known
 
         def work():
             try:
                 size = os.path.getsize(path)
-                ent, pos = core.transcript_part(path, max(0, size - FIRST))
+                ent, pos = core.transcript_part(path, max(0, size - FIRST), known)
                 page = build_html(s, ent[-KEEP:], *cols)
             except Exception as e:
                 page, pos = "<body>Couldn't read this session: " + \
@@ -181,22 +181,29 @@ class Chat(Gtk.Box):
             return
         if size == self.pos:
             return
-        self.busy, gen, pos = True, self.gen, self.pos
+        self.busy, gen, pos, known = True, self.gen, self.pos, self.known
 
         def work():
             try:
-                ent, new = core.transcript_part(s["path"], pos)
+                ent, new = core.transcript_part(s["path"], pos, known)
+                late = [(e["id"], e["text"]) for e in ent if e["role"] == "result" and e["text"]]
                 parts = render(ent, agents.NAMES[agents.agent_of(s)])
             except Exception:
-                parts, new = [], pos
-            GLib.idle_add(lambda: (self.add(gen, parts, new), False)[1])
+                parts, late, new = [], [], pos
+            GLib.idle_add(lambda: (self.add(gen, parts, new, late), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def add(self, gen, parts, pos):
+    def add(self, gen, parts, pos, late=()):
         self.busy = False
         if gen != self.gen:
             return
         self.pos = pos
+        for tid, text in late:                        # a slow step has finished
+            self.js("(function(){var t=" + json.dumps(text).replace("<", "\\u003c") + ",i="
+                    + json.dumps(tid).replace("<", "\\u003c") + ";document.querySelectorAll("
+                    "'details.tool').forEach(function(d){if(d.dataset.id===i&&!d.querySelector('.res-h'))"
+                    "{var h=document.createElement('div');h.className='res-h';h.textContent='result';"
+                    "var p=document.createElement('pre');p.textContent=t;d.append(h,p)}})})()")
         if parts:
             # keep your place if you have scrolled up to read; otherwise follow along
             html_ = json.dumps("".join(parts)).replace("<", "\\u003c")

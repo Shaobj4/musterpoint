@@ -61,10 +61,12 @@ def render(entries, who_name="Claude"):
                          'Export to Markdown to read everything.</div>')
             continue
         when = html.escape(e.get("ts", "")[11:16])
+        if e["role"] == "result":
+            continue                                 # the chat view adds it to its step
         if e["role"] == "tool":
             res = (f'<div class="res-h">result</div><pre>{html.escape(e["result"])}</pre>'
                    if e.get("result") else "")
-            one = (f'<details class="tool"><summary>🔧 {html.escape(e["text"])}</summary>'
+            one = (f'<details class="tool" data-id="{html.escape(e.get("id", ""))}"><summary>🔧 {html.escape(e["text"])}</summary>'
                    f'<pre>{html.escape(e.get("input", ""))}</pre>{res}</details>')
             if run:                                  # steps in a row share one fold
                 run.append(one)

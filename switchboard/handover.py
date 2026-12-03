@@ -233,5 +233,5 @@ def go_on(s, path, extra="", start_session=None, mine=False):
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
                     f"earlier conversation is in {s['path']}: search it whenever a detail is "
                     "missing or unclear. Tell me in a few lines where things stand and what "
-                    "comes next, then wait for my go-ahead." + (" " + extra if extra else ""))
+                    "comes next, then wait for my go-ahead." + (" My own note for you: " + extra if extra else ""))
     return (start_session or core.start_session)(o)

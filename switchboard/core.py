@@ -205,6 +205,45 @@ def title_of(m):
             or m.get("last_prompt") or m["id"][:8]).replace("\n", " ")[:90]
 
 
+_models = {}
+
+
+def model_of(s):
+    """The model a session last used, by its short name ("Opus 5.5"), or ""."""
+    key = (s["path"], s["size"])
+    if key not in _models:
+        found = ""
+        try:
+            with open(s["path"], "rb") as fh:
+                fh.seek(max(0, s["size"] - 400_000))
+                for raw in reversed(fh.read().splitlines()):
+                    if b'"assistant"' not in raw or b'"model"' not in raw:
+                        continue
+                    try:
+                        e = json.loads(raw)
+                    except ValueError:
+                        continue
+                    m = (e.get("message") or {}).get("model") if e.get("type") == "assistant" else ""
+                    if isinstance(m, str) and m and not m.startswith("<") and not e.get("isSidechain"):
+                        found = m
+                        break
+        except OSError:
+            pass
+        _models[key] = short_model(found)
+        if len(_models) > 4000:
+            _models.clear()
+    return _models.get(key, "")
+
+
+def short_model(m):
+    """claude-opus-5-5 -> Opus 5.5; other names are only trimmed."""
+    m = re.sub(r"\[[^\]]*\]$", "", m)
+    p = re.match(r"^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$", m)
+    if p:
+        return p[1].capitalize() + " " + p[2] + (f".{p[3]}" if p[3] else "")
+    return m.rsplit("/", 1)[-1][:24]
+
+
 def is_small(s):
     """Too small to be worth listing (Claude's test sessions; copies are always short)."""
     return s["size"] < SMALL and s.get("agent", "claude") == "claude"
@@ -937,8 +976,10 @@ def rehome(s, new_cwd, live=None):
     try:
         os.makedirs(new_dir, exist_ok=True)
         for src, dst in moves:
-            _place(src, dst, lambda: None)
-            done.append((src, dst))
+            before = len(done)
+            _place(src, dst, lambda s=src, d=dst: done.append((s, d)))   # across drives: noted first
+            if len(done) == before:
+                done.append((src, dst))
         homes = load_homes()
         homes[s["id"]] = new_cwd
         os.makedirs(STATE, exist_ok=True)
@@ -947,6 +988,12 @@ def rehome(s, new_cwd, live=None):
         stuck = []
         for src, dst in reversed(done):              # put everything back where it was
             try:
+                if not os.path.lexists(dst):
+                    continue                         # it never got there
+                if os.path.lexists(src):             # its old copy was only partly removed
+                    if not _within(src, dst):
+                        raise OSError("the two copies differ")
+                    _drop(src)
                 _place(dst, src, lambda: None)
             except OSError:
                 stuck.append(dst)
@@ -1797,17 +1844,18 @@ def transcript(path):
         return entries(fh)
 
 
-def transcript_part(path, start):
-    """(entries from byte start to the last complete line, where that line ends)"""
+def transcript_part(path, start, known=None):
+    """(entries from byte start to the last complete line, where that line ends). known:
+    ids of steps already shown, kept up to date, so a later result finds its step."""
     with open(path, "rb") as fh:
         fh.seek(start)
         data = fh.read()
     end = data.rfind(b"\n") + 1
     lines = data[:end].split(b"\n")
-    return entries(lines), start + end
+    return entries(lines, known), start + end
 
 
-def entries(lines):
+def entries(lines, known=None):
     """A conversation's lines as a list of entries:
        {"role": "user" | "claude" | "tool", "text", "ts", "tool", "input", "result"}
     Tool results are attached to the tool call they answer (trimmed)."""
@@ -1834,6 +1882,9 @@ def entries(lines):
                         t = by_tool.get(x.get("tool_use_id"))
                         if t is not None:
                             t["result"] = (r or "")[:1500]
+                        elif known is not None and x.get("tool_use_id") in known:
+                            out.append({"role": "result", "id": x["tool_use_id"], "ts": ts,
+                                        "text": str(r or "")[:1500]})
         elif isinstance(c, list):
             for x in c:
                 if not isinstance(x, dict):
@@ -1842,11 +1893,14 @@ def entries(lines):
                     out.append({"role": "claude", "text": x["text"], "ts": ts})
                 elif x.get("type") == "tool_use":
                     t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,
+                         "id": str(x.get("id") or ""),
                          "text": _tool_line(x.get("name", "tool"), x.get("input")),
                          "input": json.dumps(x.get("input", {}), indent=1)[:1500],
                          "result": ""}
                     by_tool[x.get("id")] = t
                     out.append(t)
+    if known is not None:
+        known.update(k for k in by_tool if k)
     return out
 
 

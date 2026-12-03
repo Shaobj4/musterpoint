@@ -246,12 +246,16 @@ class Sessions(Gtk.Window):
         if key not in DENSITY or key == self.density:
             return
         self.density = key
+        self.name_size_col()
         d = DENSITY[key]
         for c in self._cells:
             c.set_property("ypad", d["ypad"])
         if hasattr(self, "d_box"):
             self.d_box.set_spacing(d["gap"])
         self.apply_theme(self.ui.get("theme", SYSTEM))      # re-applies spacing CSS + rows
+        for row in self.store:
+            if row[C_ID] in self.by_id:
+                row[C_SIZE] = self.size_markup(self.by_id[row[C_ID]])
         self.view.columns_autosize()
         self.save_ui()
 
@@ -340,7 +344,6 @@ class Sessions(Gtk.Window):
             return
         self.layout = self.ui["layout"] = key
         self.fill_header()
-        self.fill_sidebar()
         self.update_actions()
         self.save_ui()
 
@@ -396,6 +399,8 @@ class Sessions(Gtk.Window):
         if self.layout != "clean" and len(self.agents_here) > 1:
             (hb.pack_start if self.layout == "sidebar" else hb.pack_end)(self.agent_pick())
         self.header.show_all()
+        if hasattr(self, "side_tools"):
+            self.fill_sidebar()                      # its Settings hold the same switches
         self.update_bin_icon(self.bin_full)
 
     def agent_names(self):
@@ -414,6 +419,9 @@ class Sessions(Gtk.Window):
             if key != "all":
                 inner.pack_start(Gtk.Image.new_from_pixbuf(badge(key, 16)), False, False, 0)
             inner.pack_start(Gtk.Label(label=name), False, False, 0)
+            if key not in ("all", "claude") and not agents.program(key):
+                inner.set_opacity(0.45)
+                b.set_tooltip_text(f"{name} isn't installed here. Its old chats can still be read.")
             b.add(inner)
             b.set_mode(False)
             b.set_active(self.agent == key)
@@ -424,7 +432,8 @@ class Sessions(Gtk.Window):
     def agent_pick(self):
         c = Gtk.ComboBoxText()
         for key, name in self.agent_names():
-            c.append(key, "All tools" if key == "all" else name)
+            gone = key not in ("all", "claude") and not agents.program(key)
+            c.append(key, "All tools" if key == "all" else name + (" (not installed)" if gone else ""))
         c.set_active_id(self.agent)
         c.connect("changed", lambda c: self.set_agent(c.get_active_id()))
         return c
@@ -433,6 +442,7 @@ class Sessions(Gtk.Window):
         if key == self.agent:
             return
         self.agent = self.ui["agent"] = key
+        self.icon_col.set_visible(key == "all" and len(self.agents_here) > 1)
         self.filter.refilter()
         self._nav_sig = None
         self.rebuild_nav()
@@ -443,9 +453,9 @@ class Sessions(Gtk.Window):
             agents.agent_of(s) == a for s in self.sessions)]
         if here != self.agents_here:
             self.agents_here = here
-            self.icon_col.set_visible(len(here) > 1)
             if self.agent != "all" and self.agent not in here:
                 self.agent = self.ui["agent"] = "all"
+            self.icon_col.set_visible(self.agent == "all" and len(here) > 1)
             self.fill_header()
 
     def only_claude(self, ids):
@@ -469,7 +479,7 @@ class Sessions(Gtk.Window):
         st = load_state()
         self.cpu_model = check("Run my local model in normal memory", core_device() == "cpu",
                                self.on_cpu_model, "Slower, but leaves the graphics card free")
-        self.show_small = check("Show tiny test sessions", self.ui.get("small", False),
+        self.show_small = check("Show very short sessions", self.ui.get("small", False),
                                 lambda *_: (self.filter.refilter(), self.save_ui()))
         self.show_side = check("Show details panel", self.ui.get("side", True),
                                lambda b: self.side.set_visible(b.get_active()))
@@ -1540,7 +1550,7 @@ class Sessions(Gtk.Window):
                 ("Session", C_TITLE_MK, True, C_TITLE, 360, True),
                 ("Folder", C_DIR, False, C_DIR, 200, False),
                 ("Last active", C_WHEN, False, C_MTIME, 100, False),
-                ("Size", C_SIZE, False, C_BYTES, 70, False)):
+                ("Size", C_SIZE, True, C_BYTES, 104, False)):
             cell = Gtk.CellRendererText(ypad=DENSITY[self.density]["ypad"], xpad=6)
             self._cells.append(cell)
             if col_i in (C_TITLE_MK, C_DIR):
@@ -1554,6 +1564,9 @@ class Sessions(Gtk.Window):
             col.set_min_width(width)
             col.set_expand(expand)
             col.sb_name = name
+            if name == "Size":
+                self.size_col = col
+                self.name_size_col()
             w = (self.ui.get("colw") or {}).get(name)
             if w and not expand:
                 col.set_fixed_width(int(w))          # the width you dragged it to last time
@@ -1836,6 +1849,14 @@ class Sessions(Gtk.Window):
             self._dst = (time.time(), st)
         return st
 
+    def name_size_col(self):
+        self.size_col.set_title("Size" if self.density == "compact" else "Model · size")
+
+    def size_markup(self, s):
+        size = _esc(size_h(s["size"]))
+        m = "" if self.density == "compact" else model_of(s)
+        return f"{_esc(m)}\n<small><span alpha='60%'>{size}</span></small>" if m else size
+
     def title_markup(self, s):
         hit = self.hits.get(s["id"]) if getattr(self, "hits", None) else None
         if hit:
@@ -1848,17 +1869,13 @@ class Sessions(Gtk.Window):
             star = "⭐ " if s.get("fav") else ""
             grp = f"  <small><span alpha='55%'>{_esc(s['group'])}</span></small>" \
                 if s.get("group") else ""
-            tag = "" if agents.agent_of(s) == "claude" else \
-                f"  <small><b>{agents.NAMES[s['agent']]}</b></small>"
-            return f"<b>{star}{_esc(s['title'])}</b>{tag}{grp}"
+            return f"<b>{star}{_esc(s['title'])}</b>{grp}"
         sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
         star = "⭐ " if s.get("fav") else ""
         grp = f"{s['group']} · " if s.get("group") else ""
         par = self.by_id.get(family.parent(s["id"], self._detail_state()))
         if par:
             grp = f"↳ {par['title'][:34]} · " + grp
-        if agents.agent_of(s) != "claude":
-            grp = f"{agents.NAMES[s['agent']]} · " + grp
         if sub and sub[:60] != s["title"][:60]:
             line2 = grp + sub[:140]
         else:
@@ -1885,7 +1902,7 @@ class Sessions(Gtk.Window):
         self.store.clear()
         for s in sessions:
             self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
-                               size_h(s["size"]), status_of(s, self.live), s["mtime"],
+                               self.size_markup(s), status_of(s, self.live), s["mtime"],
                                float(s["size"]), self.title_markup(s),
                                self.status_markup(s, self.live), badge(agents.agent_of(s))])
         sel = self.view.get_selection()
@@ -1982,7 +1999,7 @@ class Sessions(Gtk.Window):
                     n["size"], n["mtime"], n["title"]):
                 continue
             s.update(n)
-            row[C_TITLE], row[C_WHEN], row[C_SIZE] = s["title"], ago(s["mtime"]), size_h(s["size"])
+            row[C_TITLE], row[C_WHEN], row[C_SIZE] = s["title"], ago(s["mtime"]), self.size_markup(s)
             row[C_MTIME], row[C_BYTES] = s["mtime"], float(s["size"])
             row[C_TITLE_MK] = self.title_markup(s)
         self.show_details()
@@ -2695,9 +2712,7 @@ class Sessions(Gtk.Window):
         add("✉ Send a message to the open ones…", self.on_send,
             any(i in self.live for i in ids) and cl,
             why=oc if not cl else "none of these is open: open one first")
-        add("🤝 Hand over and continue in a new session…", self.on_handover, one and cl,
-            why=oc if not cl else "select just one")
-        add("🤝 Continue from a handover file…", self.on_handover_file, one and cl,
+        add("🤝 Hand over and continue in a new session…", lambda: self.on_handover(), one and cl,
             why=oc if not cl else "select just one")
         add("🌳 Family tree…", self.on_family, one, why="select just one")
         add("Fork (open a copy to try another direction)", self.on_fork, one and cl,
@@ -2822,7 +2837,74 @@ class Sessions(Gtk.Window):
 
     # ---- hand over and continue --------------------------------------------------------
 
-    def on_handover(self):
+    def ask_handover(self, s, how, same, from_file=False):
+        """One window for every way of handing over. Returns None, or
+        {"file": path or "", "check": bool, "notes": text for part 2}."""
+        d = Gtk.Dialog(title="Hand over and continue", transient_for=self, modal=True,
+                       use_header_bar=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        go = d.add_button("Start", Gtk.ResponseType.OK)
+        go.get_style_context().add_class("suggested-action")
+        d.set_default_size(600, 440)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+
+        def label(markup, parent=box):
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(markup)
+            parent.add(l)
+            return l
+        label(f"<b>{_esc(s['title'][:80])}</b>\n<small>This session stays as it is. Part 2 opens in the "
+              f"same folder with the same settings ({_esc(same)}).</small>")
+        one = Gtk.RadioButton.new_with_label_from_widget(None, "Do it all for me")
+        box.add(one)
+        l1 = label(f"<small>The session {how} to write a full handover. Then part 2 opens, told to read it "
+                   "and the old conversation, and waits for you. Keep Switchboard open until it appears.</small>")
+        l1.set_margin_start(26)
+        chk = Gtk.CheckButton(label="Have a fresh session check the handover first")
+        chk.set_active(self.check_hand.get_active())
+        chk.set_margin_start(26)
+        box.add(chk)
+        two = Gtk.RadioButton.new_with_label_from_widget(one, "Use a handover file I already have")
+        box.add(two)
+        fc = Gtk.FileChooserButton(title="Choose its handover file", action=Gtk.FileChooserAction.OPEN)
+        f = Gtk.FileFilter()
+        f.set_name("Text files")
+        for p in ("*.md", "*.txt"):
+            f.add_pattern(p)
+        fc.add_filter(f)
+        fc.set_margin_start(26)
+        box.add(fc)
+        label("Anything to add for part 2? (optional)")
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
+                          top_margin=6, bottom_margin=6)
+        sw = Gtk.ScrolledWindow()
+        sw.set_size_request(-1, 70)
+        sw.add(tv)
+        row = Gtk.Box(spacing=6)
+        row.pack_start(sw, True, True, 0)
+        self._mic(row, tv)
+        box.add(row)
+
+        def update(*_):
+            fc.set_sensitive(two.get_active())
+            chk.set_sensitive(one.get_active())
+            go.set_sensitive(one.get_active() or bool(fc.get_filename()))
+        for w in (one, two):
+            w.connect("toggled", update)
+        fc.connect("file-set", lambda *_: (two.set_active(True), update()))
+        two.set_active(from_file)
+        update()
+        d.get_content_area().pack_start(box, True, True, 0)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        b = tv.get_buffer()
+        out = {"file": fc.get_filename() or "" if two.get_active() else "", "check": chk.get_active(),
+               "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 1500)}
+        d.destroy()
+        return out if ok else None
+
+    def on_handover(self, from_file=False):
         ids = [i for i in self.selected_ids() if i in self.by_id]
         if len(ids) != 1:
             self.say("Select one session to hand over.")
@@ -2849,13 +2931,11 @@ class Sessions(Gtk.Window):
         o = handover.settings_of(s["path"])
         same = " · ".join(v for v in (o["model"], o["effort"], o["permission"]) if v) or "defaults"
         how = "will be asked" if s["id"] in self.live else "is closed, so it will be reopened and asked"
-        if not self.confirm(
-                f"Hand over <b>{_esc(s['title'][:60])}</b>?\n\nIt {how} to write everything into "
-                "one file. " + ("A fresh session then checks it against the whole conversation. "
-                                if self.check_hand.get_active() else "") +
-                "After that, part 2 opens in the same folder with the "
-                f"same settings ({_esc(same)}), reads it, and waits for you.\n\nThis session "
-                "stays as it is. Keep Switchboard open until part 2 appears.", "Hand over"):
+        a = self.ask_handover(s, how, same, from_file)
+        if not a:
+            return
+        if a["file"]:
+            self.continue_from(s, a["file"], a["notes"])
             return
         self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
 
@@ -2864,40 +2944,17 @@ class Sessions(Gtk.Window):
             if ok:
                 update_state(lambda st: st["handovers"].__setitem__(
                     s["id"], {"path": path, "asked": time.time(),
-                              "check": self.check_hand.get_active()}))
+                              "check": a["check"], "notes": a["notes"]}))
             GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
             GLib.idle_add(self.show_details)
         threading.Thread(target=work, daemon=True).start()
 
-    def on_handover_file(self):
-        """Start part 2 from a handover that already exists."""
-        ids = [i for i in self.selected_ids() if i in self.by_id]
-        if len(ids) != 1:
-            return
-        s = self.by_id[ids[0]]
-        d = Gtk.FileChooserDialog(title="Choose its handover file", transient_for=self,
-                                  action=Gtk.FileChooserAction.OPEN)
-        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK)
-        f = Gtk.FileFilter()
-        f.set_name("Text files")
-        for p in ("*.md", "*.txt"):
-            f.add_pattern(p)
-        d.add_filter(f)
-        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
-        d.destroy()
-        if path:
-            self.continue_from(s, path)
-
-    def continue_from(self, s, path):
+    def continue_from(self, s, path, notes=""):
         bad = handover.usable(path)
         if bad:
             self.say(f"  ❌ {bad}: {path}")
             return
-        if not self.confirm(f"Open part 2 of <b>{_esc(s['title'][:60])}</b> from\n{_esc(path)}?\n\n"
-                            "It gets the old conversation too, reads the handover, and waits for you.",
-                            "Open part 2"):
-            return
-        ok, msg = handover.go_on(s, path, mine=True)
+        ok, msg = handover.go_on(s, path, notes, mine=True)
         if ok:
             family.expect(s["id"], "handover", self.sessions, path)
         self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
@@ -2940,7 +2997,7 @@ class Sessions(Gtk.Window):
                     mine.append(1)
             update_state(take)
             if mine:
-                ok, msg = handover.go_on(s, h["path"])
+                ok, msg = handover.go_on(s, h["path"], h.get("notes") or "")
                 if ok:
                     family.expect(sid, "handover", self.sessions, h["path"])
                 if not ok:                            # keep it, with a way to try again
@@ -2974,7 +3031,7 @@ class Sessions(Gtk.Window):
                 sel.select_iter(row.iter)
                 self.view.scroll_to_cell(row.path, None, True, 0.4, 0)
                 return
-        self.say("It is hidden by the current search or by “Show tiny test sessions”.")
+        self.say("It is hidden by the current search or by “Show very short sessions”.")
 
     def _family_button(self, text, sid):
         b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
