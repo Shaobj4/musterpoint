@@ -51,6 +51,11 @@ CSS = b"""
 .sb-prompt     { background-color: alpha(currentColor, 0.06); border-radius: 8px; padding: 8px; }
 .sb-log, .sb-log text { font-family: monospace; font-size: 9pt; }
 .sb-reboot     { font-weight: bold; }
+.sb-menurow    { padding: 8px 10px; border-radius: 9px; border: none; }
+.sb-menurow:hover, .sb-tile:hover { background-color: alpha(currentColor, 0.10); }
+.sb-tile       { padding: 12px 8px; border-radius: 12px; border: none; min-width: 84px;
+                 background-color: alpha(currentColor, 0.06); }
+.sb-actions    { background-color: alpha(currentColor, 0.05); border-radius: 12px; padding: 6px; }
 .sb-nav row    { padding: 6px 10px; border-radius: 8px; margin: 1px 6px; }
 .sb-nav        { background-color: transparent; }
 .sb-navhead    { opacity: 0.5; font-size: 8pt; font-weight: bold; margin: 12px 16px 4px 16px; }
@@ -310,114 +315,282 @@ class Sessions(Gtk.Window):
             b.get_style_context().add_class(style)
         return b
 
+    # ---- the top bar and menu: three layouts, chosen in Appearance ---------------------
+
+    LAYOUTS = [("clean", "Clean", "A few things on top. Buttons for a session appear below the "
+                "list when you select one. The default."),
+               ("icons", "Icons", "Small buttons on top, and a menu of big tiles."),
+               ("sidebar", "Sidebar", "Almost nothing on top: the menu sits at the bottom left.")]
+
     def build_header(self):
-        hb = Gtk.HeaderBar(show_close_button=True, title="Switchboard")
-        self.header = hb
-        self.set_titlebar(hb)
-
-        hb.pack_start(self._btn("New", "list-add-symbolic", "Start a new session   Ctrl+N",
-                                self.on_new, "suggested-action"))
-        hb.pack_start(self._btn("Open", "media-playback-start-symbolic",
-                                "Open the selected sessions (or show them, if already open), "
-                                "each with Remote Control on   Enter", self.on_open))
-        phone = Gtk.Box()
-        phone.get_style_context().add_class("linked")
-        phone.pack_start(self._btn("📱 Phone on", None, "Show the selected OPEN sessions in the "
-                                   "Claude app", lambda: self.on_remote(True)), False, False, 0)
-        phone.pack_start(self._btn("off", None, "Remove the selected OPEN sessions from the "
-                                   "Claude app (they keep running here)",
-                                   lambda: self.on_remote(False)), False, False, 0)
-        hb.pack_start(phone)
-        tools = Gtk.Box()
-        tools.get_style_context().add_class("linked")
-        tools.pack_start(self._btn(None, "folder-symbolic", "Move the selected sessions to "
-                                   "another folder (your files don't move)", self.on_move),
-                         False, False, 0)
-        tools.pack_start(self._btn(None, "user-trash-symbolic", f"Move the selected sessions "
-                                   f"to the Bin ({BIN_DAYS} days to restore)   Delete",
-                                   self.on_bin), False, False, 0)
-        hb.pack_start(tools)
-
-        menu_btn = Gtk.MenuButton()
-        menu_btn.add(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
-        menu_btn.set_popover(self.build_menu(menu_btn))
-        hb.pack_end(menu_btn)
-        self.bin_btn = self._btn("Bin", None, "Restore or delete binned sessions", self.show_bin)
-        hb.pack_end(self.bin_btn)
-        hb.pack_end(self._btn("Pause & reboot", "system-reboot-symbolic",
-                              "Close every open session cleanly, reboot, and reopen them "
-                              "all after you log in", self.on_pause_reboot, "sb-reboot"))
+        self.header = Gtk.HeaderBar(show_close_button=True, title="Switchboard")
+        self.set_titlebar(self.header)
         self.search_btn = Gtk.ToggleButton()
-        self.search_btn.add(Gtk.Image.new_from_icon_name("edit-find-symbolic",
-                                                         Gtk.IconSize.BUTTON))
         self.search_btn.set_tooltip_text("Search   Ctrl+F")
-        hb.pack_end(self.search_btn)
+        self.bin_imgs, self.bin_full = [], False
+        self.build_toggles()
+        self.layout = self.ui.get("layout", "clean")
+        if self.layout not in [k for k, _n, _d in self.LAYOUTS]:
+            self.layout = "clean"
+        self.fill_header()
 
-    def build_menu(self, relative):
-        pop = Gtk.Popover(relative_to=relative)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=10, spacing=2)
+    def set_layout(self, key):
+        if key == self.layout:
+            return
+        self.layout = self.ui["layout"] = key
+        self.fill_header()
+        self.fill_sidebar()
+        self.update_actions()
+        self.save_ui()
 
-        def item(label, cb):
-            b = Gtk.ModelButton(text=label)
-            b.connect("clicked", lambda *_: cb())
-            box.pack_start(b, False, False, 0)
+    def _icon(self, icon, tip, cb):
+        return self._btn(None, icon, tip, cb)
 
-        item("Reopen what was open before reboot", self.on_reopen)
-        item("Refresh   (Ctrl+R)", self.reload)
-        item("Full screen   (F11)", self.toggle_fullscreen)
-        item("Summarise and sort every session…", self.on_summarise_all)
-        item("Appearance…   (theme, density, size)", self.show_appearance)
-        item("🎤 Voice set-up…", self.show_voice)
-        item("📱 Phone page…", self.show_phone)
-        self.cpu_model = Gtk.CheckButton(label="Run my local model in normal memory")
-        self.cpu_model.set_tooltip_text(
-            "For Switchboard's own copy of the model (used when no other model server is "
-            "running): slower, but leaves the graphics card free for games and other apps.")
-        self.cpu_model.set_active(core_device() == "cpu")
-        self.cpu_model.connect("toggled", self.on_cpu_model)
-        box.pack_start(self.cpu_model, False, False, 4)
-        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
-        self.show_small = Gtk.CheckButton(label="Show tiny test sessions")
-        self.show_small.set_active(self.ui.get("small", False))
-        self.show_small.connect("toggled", lambda *_: (self.filter.refilter(), self.save_ui()))
-        box.pack_start(self.show_small, False, False, 4)
-        self.show_side = Gtk.CheckButton(label="Show details panel")
-        self.show_side.set_active(self.ui.get("side", True))
-        self.show_side.connect("toggled", lambda b: self.side.set_visible(b.get_active()))
-        box.pack_start(self.show_side, False, False, 4)
-        self.show_log = Gtk.CheckButton(label="Show activity log")
-        self.show_log.set_active(self.ui.get("log", True))
-        self.show_log.connect("toggled", lambda b: self.logbox.set_visible(b.get_active()))
-        box.pack_start(self.show_log, False, False, 4)
-        self.auto_sum = Gtk.CheckButton(label="Summarise automatically (local model)")
-        self.auto_sum.set_tooltip_text("When you select a session with no summary, or one that "
-                                       "has moved on, ask your local model for a fresh one")
-        self.auto_sum.set_active(self.ui.get("autosum", True))
-        box.pack_start(self.auto_sum, False, False, 4)
+    def fill_header(self):
+        hb = self.header
+        for c in hb.get_children():
+            hb.remove(c)
+        for w in self.toggles:                       # kept: only moved to the new menu
+            if w.get_parent():
+                w.get_parent().remove(w)
+        self.bin_imgs = []
+        for c in self.search_btn.get_children():
+            self.search_btn.remove(c)
+        find = Gtk.Box(spacing=6)
+        find.pack_start(Gtk.Image.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.BUTTON),
+                        False, False, 0)
+        if self.layout != "icons":
+            find.pack_start(Gtk.Label(label="Find"), False, False, 0)
+        self.search_btn.add(find)
+        new = self._btn("New", "list-add-symbolic", "Start a new session   Ctrl+N", self.on_new,
+                        "suggested-action")
+        if self.layout == "sidebar":
+            hb.pack_end(new)
+            hb.pack_end(self.search_btn)
+        else:
+            hb.pack_start(new)
+            if self.layout == "icons":
+                for icon, tip, cb in (
+                        ("media-playback-start-symbolic", "Open the selected sessions   Enter",
+                         self.on_open),
+                        ("phone-symbolic", "Show the selected open sessions in the Claude app",
+                         lambda: self.on_remote(True)),
+                        ("mail-send-symbolic", "Next message for the selected session",
+                         self.on_next),
+                        ("go-jump-symbolic", "Hand over and continue in a new session",
+                         self.on_handover),
+                        ("folder-symbolic", "Move the selected sessions to another folder "
+                         "(your files don't move)", self.on_move),
+                        ("edit-delete-symbolic", f"Move the selected sessions to the Bin "
+                         f"({BIN_DAYS} days to restore)   Delete", self.on_bin)):
+                    hb.pack_start(self._icon(icon, tip, cb))
+            menu = Gtk.MenuButton()
+            menu.add(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+            menu.set_tooltip_text("Main menu")
+            menu.set_popover(self.build_menu(menu))
+            hb.pack_end(menu)
+            hb.pack_end(self.search_btn)
+        self.header.show_all()
+        self.update_bin_icon(self.bin_full)
+
+    def update_bin_icon(self, full):
+        """A full or an empty bin, instead of a number."""
+        self.bin_full = full
+        for im in self.bin_imgs:
+            im.set_from_icon_name("user-trash-full-symbolic" if full else "user-trash-symbolic",
+                                  im.get_icon_name()[1])        # same size as its neighbours
+
+    def build_toggles(self):
+        def check(label, on, cb, tip=""):
+            b = Gtk.CheckButton(label=label)
+            b.set_active(on)
+            b.set_tooltip_text(tip or None)
+            if cb:
+                b.connect("toggled", cb)
+            return b
         st = load_state()
-        for key, label in (("needs", "Alert me when a session needs me"),
-                           ("finished", "Alert me when a session finishes")):
-            cb = Gtk.CheckButton(label=label)
-            cb.set_active(st["alerts"].get(key, True))
-            cb.connect("toggled", lambda b, k=key: update_state(
-                lambda st: st["alerts"].__setitem__(k, b.get_active())))
-            box.pack_start(cb, False, False, 4)
-        self.helper_lbl = Gtk.Label(xalign=0)
-        self.helper_lbl.get_style_context().add_class("sb-dim")
-        box.pack_start(self.helper_lbl, False, False, 2)
-        pop.connect("show", lambda *_: self.helper_lbl.set_markup(
-            "<small>Background helper: " + ("running ✓" if self.helper_running() else
-                                             "not running (it starts at login)") + "</small>"))
-        box.pack_start(Gtk.Separator(margin_top=4, margin_bottom=4), False, False, 0)
+        self.cpu_model = check("Run my local model in normal memory", core_device() == "cpu",
+                               self.on_cpu_model, "Slower, but leaves the graphics card free")
+        self.show_small = check("Show tiny test sessions", self.ui.get("small", False),
+                                lambda *_: (self.filter.refilter(), self.save_ui()))
+        self.show_side = check("Show details panel", self.ui.get("side", True),
+                               lambda b: self.side.set_visible(b.get_active()))
+        self.show_log = check("Show activity log", self.ui.get("log", True),
+                              lambda b: self.logbox.set_visible(b.get_active()))
+        self.auto_sum = check("Summarise automatically (local model)", self.ui.get("autosum", True),
+                              None, "When you select a session whose summary is missing or old")
+        alerts = [check(label, st["alerts"].get(key, True),
+                        lambda b, k=key: update_state(
+                            lambda st: st["alerts"].__setitem__(k, b.get_active())))
+                  for key, label in (("needs", "Alert me when a session needs me"),
+                                     ("finished", "Alert me when a session finishes"))]
+        self.toggles = [self.show_small, self.show_side, self.show_log, self.auto_sum,
+                        self.cpu_model] + alerts
+
+    def menu_items(self):
+        """(section, icon, label, short label, action)"""
+        return [("Sessions", "BIN", "Bin", "Bin", self.show_bin),
+                ("Sessions", "view-refresh-symbolic", "Reopen what was open before", "Reopen",
+                 self.on_reopen),
+                ("Sessions", "starred-symbolic", "Summarise and sort all…", "Summarise",
+                 self.on_summarise_all),
+                ("Sessions", "system-reboot-symbolic", "Pause and reboot…", "Reboot",
+                 self.on_pause_reboot),
+                ("Set up", "preferences-desktop-theme-symbolic", "Appearance…", "Looks",
+                 self.show_appearance),
+                ("Set up", "audio-input-microphone-symbolic", "Voice…", "Voice", self.show_voice),
+                ("Set up", "phone-symbolic", "Phone page…", "Phone", self.show_phone),
+                ("Set up", "preferences-system-symbolic", "Settings", "Settings", "SETTINGS")]
+
+    def _menu_row(self, icon, label, cb, end=""):
+        b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
+        b.get_style_context().add_class("sb-menurow")
+        row = Gtk.Box(spacing=12)
+        im = Gtk.Image.new_from_icon_name("user-trash-symbolic" if icon == "BIN" else icon,
+                                          Gtk.IconSize.BUTTON)
+        if icon == "BIN":
+            self.bin_imgs.append(im)
+        row.pack_start(im, False, False, 0)
+        row.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+        if end:
+            row.pack_end(Gtk.Label(label=end), False, False, 0)
+        b.add(row)
+        b.connect("clicked", lambda *_: cb())
+        return b
+
+    def build_menu(self, relative, only_settings=False):
+        pop = Gtk.Popover(relative_to=relative)
+        pop.get_style_context().add_class("sb-menu")
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+                          transition_duration=140, vhomogeneous=False, interpolate_size=True)
+
+        def run(cb):
+            pop.popdown()
+            cb()
+
+        def settings():
+            stack.set_visible_child_name("settings")
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=10, spacing=1)
+        if not only_settings and self.layout == "icons":
+            grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+            for n, (_sec, icon, label, short, cb) in enumerate(self.menu_items()):
+                b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
+                b.get_style_context().add_class("sb-tile")
+                b.set_tooltip_text(label)
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                im = Gtk.Image.new_from_icon_name("user-trash-symbolic" if icon == "BIN" else icon,
+                                                  Gtk.IconSize.LARGE_TOOLBAR)
+                if icon == "BIN":
+                    self.bin_imgs.append(im)
+                v.add(im)
+                v.add(Gtk.Label(label=short))
+                b.add(v)
+                b.connect("clicked", lambda _b, cb=cb: settings() if cb == "SETTINGS" else run(cb))
+                grid.attach(b, n % 3, n // 3, 1, 1)
+            main.add(grid)
+        elif not only_settings:
+            last = None
+            for sec, icon, label, _short, cb in self.menu_items():
+                if sec != last:
+                    last = sec
+                    h = Gtk.Label(label=sec.upper(), xalign=0)
+                    h.get_style_context().add_class("sb-navhead")
+                    main.add(h)
+                main.add(self._menu_row(icon, label, settings if cb == "SETTINGS"
+                                        else (lambda cb=cb: run(cb)),
+                                        "›" if cb == "SETTINGS" else ""))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=12, spacing=6)
+        if not only_settings:
+            box.add(self._menu_row("go-previous-symbolic", "Settings",
+                                   lambda: stack.set_visible_child_name("main")))
+        for w in self.toggles:
+            box.add(w)
+        helper = Gtk.Label(xalign=0)
+        helper.get_style_context().add_class("sb-dim")
+        box.add(helper)
         keys = Gtk.Label(xalign=0)
-        keys.set_markup("<small>Ctrl+N new session · Enter open/show · Delete → Bin · Ctrl+F search\n"
-                        "F2 rename · Ctrl+D favourite · right-click for more\n"
-                        "Ctrl+click / Shift+click picks several · F11 full screen</small>")
+        keys.set_markup("<small>Ctrl+N new · Enter open · Delete to Bin · Ctrl+F find\n"
+                        "F2 rename · Ctrl+D favourite · F11 full screen · Ctrl+R refresh\n"
+                        "Ctrl+click or Shift+click picks several · right-click for more</small>")
         keys.get_style_context().add_class("sb-dim")
-        box.pack_start(keys, False, False, 4)
-        box.show_all()
-        pop.add(box)
+        box.add(keys)
+        stack.add_named(main, "main")
+        stack.add_named(box, "settings")
+        stack.show_all()
+        stack.set_visible_child_name("settings" if only_settings else "main")
+
+        def shown(*_):
+            helper.set_markup("<small>Background helper: " + (
+                "running ✓" if self.helper_running() else "not running (it starts at login)")
+                + "</small>")
+            stack.set_visible_child_name("settings" if only_settings else "main")
+        pop.connect("show", shown)
+        pop.add(stack)
         return pop
+
+    def fill_sidebar(self):
+        """The Sidebar layout's menu, at the bottom left."""
+        for c in self.side_tools.get_children():
+            self.side_tools.remove(c)
+        self.side_tools.set_visible(self.layout == "sidebar")
+        if self.layout != "sidebar":
+            return
+        for _sec, icon, label, _short, cb in self.menu_items():
+            if cb != "SETTINGS":
+                self.side_tools.add(self._menu_row(icon, label, cb))
+                continue
+            b = Gtk.MenuButton(relief=Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("sb-menurow")
+            row = Gtk.Box(spacing=12)
+            row.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON), False, False, 0)
+            row.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            b.add(row)
+            b.set_popover(self.build_menu(b, only_settings=True))
+            self.side_tools.add(b)
+        for c in self.side_tools.get_children():     # the box itself ignores show_all
+            c.show_all()
+        self.update_bin_icon(self.bin_full)
+
+    def build_actions(self):
+        """Buttons for the selected sessions, below the list (not in the Icons layout)."""
+        self.actions = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
+                                    transition_duration=120)
+        bar = Gtk.Box(spacing=6, margin=8)
+        bar.get_style_context().add_class("sb-actions")
+        self.act_count = Gtk.Label(xalign=0)
+        self.act_count.get_style_context().add_class("sb-dim")
+        bar.pack_start(self.act_count, False, False, 6)
+        self.act = {}
+        for key, label, icon, tip, cb in (
+                ("open", "Open", "media-playback-start-symbolic", "Enter", self.on_open),
+                ("on", "Phone on", "phone-symbolic", "Show open sessions in the Claude app",
+                 lambda: self.on_remote(True)),
+                ("off", "Phone off", None, "Remove open sessions from the Claude app (they keep "
+                 "running here)", lambda: self.on_remote(False)),
+                ("next", "Next message", "mail-send-symbolic", "", self.on_next),
+                ("move", "Move", "folder-symbolic", "To another folder (your files don't move)",
+                 self.on_move),
+                ("bin", "Bin", "edit-delete-symbolic", f"{BIN_DAYS} days to restore   Delete",
+                 self.on_bin)):
+            self.act[key] = self._btn(label, icon, tip, cb)
+            bar.pack_start(self.act[key], False, False, 0)
+        sw = Gtk.ScrolledWindow()                    # never forces the window wider
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        sw.add(bar)
+        self.actions.add(sw)
+        return self.actions
+
+    def update_actions(self):
+        if not hasattr(self, "actions"):
+            return
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        self.actions.set_reveal_child(bool(ids) and self.layout != "icons")
+        self.act_count.set_text(f"{len(ids)} selected")
+        live = [i for i in ids if i in self.live]
+        self.act["open"].set_sensitive(bool(ids))
+        self.act["on"].set_sensitive(any(not self.live[i]["remote"] for i in live))
+        self.act["off"].set_sensitive(any(self.live[i]["remote"] for i in live))
+        self.act["next"].set_sensitive(len(ids) == 1 and bool(live))
 
     def helper_running(self):
         try:
@@ -436,8 +609,14 @@ class Sessions(Gtk.Window):
         nsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         nsw.set_size_request(210, -1)
         nsw.add(self.nav)
-        nsw.get_style_context().add_class("sb-side")
-        box.pack_start(nsw, False, False, 0)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        left.get_style_context().add_class("sb-side")
+        left.pack_start(nsw, True, True, 0)
+        self.side_tools = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=8)
+        self.side_tools.set_no_show_all(True)
+        left.pack_start(self.side_tools, False, False, 0)
+        self.fill_sidebar()
+        box.pack_start(left, False, False, 0)
         self.view_key = self._start_view or self.ui.get("view", "all")
         self.pages = Gtk.Stack()          # instant switch between pages
         self.pages.add_named(self.build_list(), "list")
@@ -1285,7 +1464,10 @@ class Sessions(Gtk.Window):
 
         sw = Gtk.ScrolledWindow()
         sw.add(self.view)
-        return sw
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        v.pack_start(sw, True, True, 0)
+        v.pack_start(self.build_actions(), False, False, 0)
+        return v
 
     def build_details(self):
         self.side = Gtk.ScrolledWindow()
@@ -1687,7 +1869,7 @@ class Sessions(Gtk.Window):
                                  + (f"⏳ {needs} need{'s' if needs == 1 else ''} you · " if needs else "")
                                  + f"{len(self.sessions)} conversations")
         n = len(bin_items())
-        self.bin_btn.get_child().get_children()[-1].set_label(f"Bin ({n})" if n else "Bin")
+        self.update_bin_icon(n > 0)
         ids, how = before_reboot(self.sessions)
         todo = [i for i in ids if i not in self.live and i in self.by_id]
         lost = [i for i in lost_sessions(self.live) if i in self.by_id]
@@ -1822,6 +2004,7 @@ class Sessions(Gtk.Window):
         return l
 
     def show_details(self):
+        self.update_actions()
         ids = self.selected_ids()
         for c in self.d_pills.get_children():
             self.d_pills.remove(c)

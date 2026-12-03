@@ -25,7 +25,7 @@ class AppearanceDialog(Gtk.Dialog):
         super().__init__(title="Appearance", transient_for=parent, modal=False,
                          use_header_bar=True)
         self.win = parent
-        self.set_default_size(560, 640)
+        self.set_default_size(600, 760)
         area = self.get_content_area()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
         area.pack_start(box, True, True, 0)
@@ -77,6 +77,19 @@ class AppearanceDialog(Gtk.Dialog):
             rb.add(l)
             rb.set_active(parent.density == key)
             rb.connect("toggled", self.on_density, key)
+            box.pack_start(rb, False, False, 0)
+
+        head("Layout", "Where the buttons and the menu go.")
+        group = None
+        for key, label, desc in parent.LAYOUTS:
+            rb = Gtk.RadioButton.new_from_widget(group)
+            group = group or rb
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(f"<b>{label}</b>  <small>{desc}</small>")
+            rb.add(l)
+            rb.set_active(parent.layout == key)
+            rb.connect("toggled", lambda b, k=key: b.get_active() and self.win.set_layout(k))
             box.pack_start(rb, False, False, 0)
 
         # Size
