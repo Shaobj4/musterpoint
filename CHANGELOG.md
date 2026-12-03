@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0
+
+- **Easier install**: one line to paste. The installer finds the right Python, notes where Claude
+  Code is, names the packages for Debian, Ubuntu, Mint, Fedora or Arch, and refuses sudo.
+- **Safer moves**: a copy is on the drive before the original goes; a record lost in a power cut is
+  rebuilt; one change at a time in the Bin or archive; an archive on an unplugged drive is not
+  quietly made somewhere else; who is open is checked again just before each move.
+- **Nothing odd hides everything**: one strange file, a full disk, a damaged search index, settings
+  or state file, or an unusual answer from the local model no longer empties the list.
+- **Search** runs in the background, counts every match, and skips text it can't store.
+- **Window**: a session can't be opened twice by a double press; the list keeps its place; a restart
+  that doesn't happen offers to reopen everything; Bin actions don't freeze it; typing in a chat
+  goes to the reply; a file preview is refreshed when the file changes.
+- **Clear words** for an empty list, hidden short sessions, a mistake in the settings, no desktop,
+  no Claude Code, no local model, and Wayland.
+- **Alerts** also work with older versions of notify-send.
+- **More secrets hidden**: escaped JSON, bare tokens, Basic sign-ins, curl -u, long values.
+- **Colours**: selected text and red text can be read in all 51 themes.
+- New settings: `claude_bin`, `remote_control`. `tools/demo.sh` tries Switchboard safely. The tests
+  are in `tests/`.
+- The to-do file is never written over while you are editing it, and two sessions can ask for the
+  same thing.
+- Old names of long sessions are kept, and summaries of other tools' chats are refreshed.
+
 ## 0.8.1
 
 **Security: please update from 0.8.0.**

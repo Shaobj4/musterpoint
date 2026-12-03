@@ -250,22 +250,33 @@ def suggest(sessions, progress=None):
     except (OSError, ValueError):
         cache = {}
     mine = [s for s in sessions if s.get("agent", "claude") == "claude" and not core.is_small(s)]
-    info = {}
+    info, read = {}, 0
+    core._private_dir(core.STATE)
     for n, s in enumerate(mine):
         c = cache.get(s["id"])
         if not c or c.get("size") != s["size"]:
             try:
                 c = dict(_scan_one(s["path"]), size=s["size"], end=time.strftime(
                     "%Y-%m-%dT%H:%M:%S", time.gmtime(s["mtime"])))
-            except OSError:
+            except Exception:                        # one odd file must not stop the others
                 continue
+            read += 1
+            if read % 50 == 0:                       # stopped half-way: not all again
+                core.atomic_write(SCAN, json.dumps(dict(cache, **info)), 0o600)
         info[s["id"]] = c
         if progress:
             progress(n + 1, len(mine))
-    core._private_dir(core.STATE)
     core.atomic_write(SCAN, json.dumps(info), 0o600)
-    d = _data()
+    st = core.load_state()                           # once: there are many pairs
+    d = _data(st)
     real = lambda p: os.path.realpath(os.path.expanduser(p)) if p.startswith(("/", "~")) else ""
+    wrote_by, names_by = {}, {}
+    for o in mine:
+        b = info.get(o["id"])
+        if b:
+            wrote_by[o["id"]] = {real(p) for p in b["wrote"]} - {""}
+            names_by[o["id"]] = {os.path.basename(p).lower() for p in b["wrote"]} - GENERIC
+    up_of = {o["id"]: set(ancestors(o["id"], st)) for o in mine if o["id"] in d["links"]}
     out = []
     for s in mine:
         a = info.get(s["id"])
@@ -275,10 +286,9 @@ def suggest(sessions, progress=None):
         for o in mine:
             b = info.get(o["id"])
             if not b or o["id"] == s["id"] or not a["start"] or b["start"] >= a["start"] \
-                    or f"{s['id']}|{o['id']}" in d["no"] or s["id"] in ancestors(o["id"]):
+                    or f"{s['id']}|{o['id']}" in d["no"] or s["id"] in up_of.get(o["id"], ()):
                 continue
-            wrote = {real(p) for p in b["wrote"]} - {""}
-            names = {os.path.basename(p).lower() for p in b["wrote"]} - GENERIC
+            wrote, names = wrote_by[o["id"]], names_by[o["id"]]
             for f in a["first"]:
                 if real(f) and real(f) in wrote:
                     score, why = 3, f"Its first message names {os.path.basename(f)}, which the older one wrote"

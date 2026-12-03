@@ -9,6 +9,11 @@ Summaries come from a local model on your own machine.</p>
 
 <p align="center"><i>Unofficial community tool. Not affiliated with or endorsed by Anthropic.</i></p>
 
+![Switchboard in 21 seconds](docs/demo.gif)
+
+**Install:** `curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash`
+([what it does](#install)) · **Try it with made-up sessions:** `tools/demo.sh`
+
 ![Switchboard main window](docs/screenshots/main.png)
 
 ## Why
@@ -23,13 +28,14 @@ on the shoulder when a session needs you.
 
 ## Features
 
-- **Every session in one list**: title, status (working / needs you / open / on your
+- **Every session in one list** (very short ones are hidden until you ask): title, status (working / needs you / open / on your
   phone), folder, last active, size. Sort by any column, search, group, favourite,
   rename, archive.
 - **Needs-you alerts**: a desktop notification the moment a session asks you something,
   or finishes a long job while you're in another window, with a **Show** button that
   brings its window forward.
-- **Needs you page**: every unanswered question from every session, plus your to-do file.
+- **Needs you page**: sessions asking you something now and, with a local model, every unanswered
+  question from every session, plus your to-do file.
   Answer in place, take the default, or press "I did it" and the session looks for proof.
 - **Context meter** and **Hand over and continue**: see how full a session is; one click
   has it write everything down and opens part 2 with the same settings. If it is busy,
@@ -91,7 +97,8 @@ on the shoulder when a session needs you.
 ## Requirements
 
 - Linux with an X11 desktop. Tested on **Linux Mint (Cinnamon)**; other desktops
-  should work but are untested. On Wayland, raising windows won't work.
+  should work but are untested. On Wayland it can't bring other windows to the front, or tell
+  which one you are looking at (so "has finished" alerts also come for that one).
 - Python 3.10+, GTK 3, WebKit2GTK 4.1, `tmux`, `wmctrl`, `xprop`, `notify-send`
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude` on your PATH)
 - Optional: a local model server for summaries, the Needs-you list and the digest
@@ -100,13 +107,20 @@ on the shoulder when a session needs you.
 ## Install
 
 ```bash
-git clone https://github.com/Shaobj4/switchboard.git
-cd switchboard
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash
 ```
 
-The installer is for your user only (no `sudo`). If something is missing it prints the
-one `apt install` line you need, for example:
+This downloads the newest release and installs it for your user only (no `sudo`). Run it again to
+update. Prefer to look first? Read [`get.sh`](get.sh), or do it by hand:
+
+```bash
+git clone https://github.com/Shaobj4/switchboard.git
+cd switchboard
+./install.sh               # --no-helper: without alerts and automatic summaries
+```
+
+If something is missing, it installs nothing and prints the command you need (for Debian, Ubuntu,
+Mint, Fedora or Arch; only Mint has been tested), for example:
 
 ```bash
 sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-markdown tmux wmctrl x11-utils libnotify-bin
@@ -115,8 +129,10 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 p
 Then open **Switchboard** from your menu, or run `switchboard`. Tip: give it a
 keyboard shortcut in your desktop settings.
 
-To update: `git pull && ./install.sh`. To remove: `./uninstall.sh` (add `--all` to
-also delete Switchboard's own data). Your Claude Code sessions are never touched.
+To remove: run `uninstall.sh` (in `~/.local/share/switchboard/source` or your clone). Sessions in
+Claude Code's own folder are never touched. Sessions you put in Switchboard's Bin or archive stay
+in its folder: restore them first if you want them back. `--all` also deletes Switchboard's data,
+including its Bin, after asking.
 
 ## Local model (optional)
 
@@ -140,7 +156,8 @@ slower, but games and other AI apps keep all the video memory.
 
 ## Settings
 
-`~/.config/switchboard/config.json` is created on first run:
+`~/.config/switchboard/config.json` is created on first run. After changing it, close and reopen
+Switchboard:
 
 | Key | What it does |
 |---|---|
@@ -148,7 +165,9 @@ slower, but games and other AI apps keep all the video memory.
 | `llm_url`, `llm_model` | Your local model server, and which model to ask for. |
 | `own_server_bin`, `own_server_model`, `own_server_port` | Optional llama-server to start on demand. |
 | `own_server_device` | `gpu` (default, fast) or `cpu` (normal memory, leaves the graphics card free). |
-| `terminal` | `auto`, or one of gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, tilix, mate-terminal. |
+| `claude_bin` | Full path of Claude Code's program, if it isn't found (the installer fills it in). |
+| `remote_control` | `true` (default): sessions open with Remote Control on, so they appear in the Claude app. |
+| `terminal` | `auto`, or one of gnome-terminal, ptyxis, konsole, xfce4-terminal, kitty, alacritty, wezterm, ghostty, foot, kgx, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
 | `whisper_bin`, `whisper_model` | Optional voice input: a whisper.cpp `whisper-cli` program and a `.bin` model. |
 | `phone_port` | Port for the phone page (default 8788; the page is off until you switch it on). |
@@ -183,6 +202,8 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 ## Privacy and safety
 
+- Sessions open with Claude Code's Remote Control on, so you can reach them from your phone
+  through Anthropic. Set `remote_control` to `false` to switch that off.
 - **Switchboard itself sends nothing out.** No telemetry, no accounts, no network calls except
   to the local model server you configure. Messages, answers, checks and handovers you send go to
   your Claude sessions, and so to Anthropic, like anything you type there. (If you point `llm_url` at another computer,
@@ -213,10 +234,18 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 Try it without touching your own sessions:
 
 ```bash
-python3 tools/make-demo.py demo-home
-HOME=$PWD/demo-home bin/switchboard
-python3 tools/make-demo.py --stop      # afterwards
+tools/demo.sh
 ```
+
+It uses made-up sessions and can't open sessions or restart the computer.
+
+## Tests
+
+```bash
+python3 tests/run.py            # or: xvfb-run -a python3 tests/run.py
+```
+
+Each test gets its own made-up home folder. Your sessions, settings and tmux are never touched.
 
 ## Contributing
 

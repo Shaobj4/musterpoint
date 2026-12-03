@@ -14,6 +14,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango      # noqa: E402
 
+from . import core                            # noqa: E402
 from .core import (build_command, start_session, recent_folders, load_presets,   # noqa: E402
                    save_preset, short_dir, ago, MODELS, EFFORTS, HOME)
 
@@ -58,7 +59,7 @@ class NewSessionDialog(Gtk.Dialog):
         self.parent_win = parent
         self.set_default_size(780, 640)
         self.opts = dict(load_presets().get("_last") or {})
-        self.opts.setdefault("remote", True)
+        self.opts.setdefault("remote", core.remote_default())
         self.opts.pop("message", None)
         if folder:
             self.opts["cwd"] = folder                 # "New session here"
@@ -351,7 +352,7 @@ class NewSessionDialog(Gtk.Dialog):
             self.model_other.set_text(m)
         self.effort.set_active_id(o.get("effort", "") if o.get("effort", "") in EFFORT_TEXT else "")
         self.perm_buttons.get(o.get("permission", ""), self.perm_buttons[""]).set_active(True)
-        self.remote.set_active(o.get("remote", True))
+        self.remote.set_active(o.get("remote", core.remote_default()))
         self.ultra.set_active(bool(o.get("ultracode")))
         for c in self.dirs.get_children():
             self.dirs.remove(c)

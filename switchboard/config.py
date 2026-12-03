@@ -46,6 +46,10 @@ DEFAULTS = {
     # Where "Archive and move files" puts sessions (blank = ~/.local/share/switchboard/archive).
     # Can be another drive; archived sessions show in Switchboard while it's reachable.
     "archive_dir": "",
+    # Claude Code's program, when it isn't on the PATH (the installer fills this in).
+    "claude_bin": "",
+    # Open sessions with Remote Control on, so they appear in the Claude app on your phone.
+    "remote_control": True,
     # Optional Markdown checklist file: "send to my to-do list" adds "- [ ] item".
     "todo_file": "",
     # Optional voice input: a whisper.cpp "whisper-cli" program and a .bin model. "cpu"
@@ -62,11 +66,49 @@ DEFAULTS = {
 }
 
 
+PROBLEM = []                    # what is wrong with the settings file, in words
+
+
+def put(key, value):
+    """Save one setting, leaving the rest as they are. Returns a problem or ""."""
+    import tempfile
+    try:
+        with open(CONFIG_FILE) as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            return "the settings file isn't a list of settings"
+    except FileNotFoundError:
+        cfg = dict(DEFAULTS)
+    except (OSError, ValueError) as e:
+        return f"the settings file can't be read: {e}"
+    if cfg.get(key) == value:
+        return ""
+    cfg[key] = value
+    real = os.path.realpath(CONFIG_FILE)
+    try:
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".sb-", dir=os.path.dirname(real))
+        with os.fdopen(fd, "w") as fh:
+            json.dump(cfg, fh, indent=2)
+        os.replace(tmp, real)
+    except OSError as e:
+        return str(e)
+    return ""
+
+
 def load():
     cfg = dict(DEFAULTS)
     try:
         with open(CONFIG_FILE) as fh:
-            cfg.update(json.load(fh))
+            mine = json.load(fh)
+        if not isinstance(mine, dict):
+            raise ValueError("it should begin with { and end with }")
+        for k, v in mine.items():
+            want = DEFAULTS.get(k)
+            if want is not None and type(v) is not type(want):
+                PROBLEM.append(f"“{k}” should be {({str: 'text in quotes', int: 'a number', bool: 'true or false', dict: 'a list of names and hints'})[type(want)]}")
+                continue
+            cfg[k] = v
     except FileNotFoundError:
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -74,8 +116,9 @@ def load():
                 json.dump(DEFAULTS, fh, indent=2)
         except OSError:
             pass
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as e:
+        PROBLEM.append(f"it can't be read, so the usual settings are used: {e}")
+    cfg["llm_url"] = cfg["llm_url"].strip().rstrip("/").removesuffix("/v1")
     if not isinstance(cfg.get("groups"), dict) or not cfg["groups"]:
         cfg["groups"] = DEFAULT_GROUPS
     return cfg

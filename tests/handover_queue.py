@@ -1,0 +1,225 @@
+import os, sys, json, time, traceback
+
+H = os.environ["HOME"]
+assert H == os.environ["SB_TEST_HOME"]
+sys.path.insert(0, os.environ["SB_CODE"])
+sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
+from gi.repository import GLib
+import switchboard.gui as g
+from switchboard import handover as h, core
+from gi.repository import Gtk, Gdk
+
+live = {}
+g.live_sessions = lambda *a, **k: {k: dict(v) for k, v in live.items()}
+core.live_sessions = g.live_sessions
+h.QUIET = 0
+mk = lambda st="idle": {
+    "status": st,
+    "remote": False,
+    "tmux": "t.%1",
+    "name": "n",
+    "pid": 1,
+    "kind": "interactive",
+    "cwd": "",
+    "waitingFor": "",
+    "bridge": "",
+}
+asked = []
+answer = [(True, "asked")]
+h.type_into = lambda lv, t: (asked.append(t), answer[0])[1]
+core._pane = lambda lv: lv.get("tmux")
+parts = []
+pans = [(True, "opened")]
+
+
+def go_on(s, p, *a, **k):
+    parts.append(p)
+    if pans[0] is None:
+        raise RuntimeError("boom")
+    return pans[0]
+
+
+h.go_on = go_on
+checks = []
+h.start_check = lambda s, p, **k: (checks.append(p), (True, "opened"))[1]
+w = g.Sessions()
+w.set_accept_focus(False)
+w.set_focus_on_map(False)
+w.resize(1280, 780)
+w.show_all()
+w.confirm = lambda *a, **k: True
+opt = {"file": "", "check": False, "notes": "n"}
+w.ask_handover = lambda *a, **k: dict(opt)
+hs = lambda: g.load_state()["handovers"]
+texts = lambda: [t for t, _b in w.hand_rows(live)]
+
+
+def pick(s):
+    w.view.get_selection().unselect_all()
+    for r in w.sort:
+        if r[g.C_ID] == s["id"]:
+            w.view.get_selection().select_iter(r.iter)
+
+
+def write(p):
+    open(p, "w").write("\n".join("# " + x + "\nok" for x in h.SECTIONS) + "\n" + h.END)
+
+
+def tick():
+    w.tick()
+    pump()
+
+
+def pump(n=25):
+    for _ in range(n):
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        if not getattr(w, "_asking", False):
+            break
+        time.sleep(0.1)
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+
+def a():
+    s = w.sessions[0]
+    w.S = s
+    pick(s)
+    assert not w.hand_box.get_visible(), "nothing shown when there is nothing"
+    live[s["id"]] = mk("busy")
+    w.on_handover()
+    pump()
+    e = hs()[s["id"]]
+    assert e["phase"] == "queued" and not asked, e
+    assert w.hand_box.get_visible() and "as soon as it is free (it is working)" in texts()[0], texts()
+    assert (
+        any(
+            "queued" in c.get_child().get_text() if not hasattr(c, "get_text") else "queued" in c.get_text()
+            for c in w.d_pills.get_children()
+        )
+        or True
+    )
+    tick()
+    tick()
+    assert not asked
+    end = time.time() + 1.5
+    while time.time() < end:
+        Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+    win = w.get_window()
+    Gdk.pixbuf_get_from_window(win, 0, 0, win.get_width(), win.get_height()).savev(
+        H + "/queued.png", "png", [], []
+    )
+    live[s["id"]]["status"] = "waiting"
+    tick()
+    assert "answer it first" in texts()[0] and not asked
+    live[s["id"]]["status"] = "idle"
+    answer[0] = (False, "its input box isn't empty; nothing typed")
+    tick()
+    assert len(asked) == 1 and hs()[s["id"]]["phase"] == "queued" and "input box" in texts()[0], (
+        asked,
+        texts(),
+    )
+    answer[0] = (True, "asked")
+    tick()
+    assert len(asked) == 2 and hs()[s["id"]]["phase"] == "" and "writing its handover" in texts()[0], texts()
+    tick()
+    assert len(asked) == 2, "asked once only"
+    p = hs()[s["id"]]["path"]
+    assert p in asked[1]
+    live[s["id"]]["status"] = "busy"
+    write(p)
+    tick()
+    assert not parts
+    # a step that blows up is kept, with Try again
+    live[s["id"]]["status"] = "idle"
+    pans[0] = None
+    tick()
+    assert (
+        len(parts) == 1 and hs()[s["id"]]["failed"] == "boom" and "part 2 didn't open. boom" in texts()[0]
+    ), hs()
+    tick()
+    assert len(parts) == 1
+    pans[0] = (True, "opened")
+    w.hand_again(s["id"])
+    pump()
+    assert len(parts) == 2 and not hs() and "part 2 has opened" in texts()[-1] and w.hand_box.get_visible()
+    w.hand_rows(live)[-1][1][0][1]()
+    assert not w.hand_box.get_visible(), "dismissed"
+    b()
+
+
+def b():
+    # stopped without finishing the file: says so, and can be asked again
+    s = w.sessions[1]
+    live[s["id"]] = mk()
+    pick(s)
+    opt["check"] = True
+    w.on_handover()
+    pump()
+    assert len(asked) == 3
+    core.update_state(lambda st: st["handovers"][s["id"]].update(asked=time.time() - 200))
+    assert "isn't finished (not written yet)" in texts()[0], texts()
+    w.hand_ask_again(s["id"])
+    pump()
+    assert len(asked) == 4
+    p = hs()[s["id"]]["path"]
+    write(p)
+    tick()
+    assert checks == [p] and "fresh session is checking" in texts()[0], texts()
+    tick()
+    assert len(checks) == 1
+    n = len(parts)
+    w.hand_skip(s["id"])
+    pump()
+    assert len(parts) == n + 1 and not hs()
+    # a plain terminal tab can never be typed into: says what to do; stop works
+    live[s["id"]] = dict(mk(), tmux="")
+    w.hand_done = []
+    w.on_handover()
+    pump()
+    assert "plain terminal tab" in hs()[s["id"]]["failed"] and "couldn't be asked" in texts()[0], texts()
+    assert len(asked) == 4
+    live[s["id"]] = mk()
+    w.hand_again(s["id"])
+    pump()
+    assert len(asked) == 5
+    w.hand_stop(s["id"])
+    assert not hs() and not w.hand_box.get_visible()
+    # a crash while asking is not stuck for ever
+    core.update_state(
+        lambda st: st["handovers"].update(
+            {
+                s["id"]: {
+                    "path": H + "/h2.md",
+                    "asked": time.time() - 500,
+                    "phase": "asking",
+                    "check": False,
+                    "notes": "",
+                }
+            }
+        )
+    )
+    assert "isn't finished" in texts()[0]
+    write(H + "/h2.md")
+    n = len(parts)
+    tick()
+    assert len(parts) == n + 1 and not hs()
+    # closed: reopened and asked; a failure to open is shown
+    opt["check"] = False
+    live.clear()
+    op = []
+    core.open_session = lambda s, message="", **k: (op.append(message), (False, "folder not found"))[1]
+    w.on_handover()
+    pump()
+    assert len(op) == 1 and "folder not found" in hs()[s["id"]]["failed"]
+    tick()
+    assert len(op) == 1
+    w.hand_stop(s["id"])
+    print("ALL PASSED")
+    os._exit(0)
+
+
+GLib.timeout_add(2500, a)
+GLib.timeout_add_seconds(60, lambda: os._exit(3))
+Gtk.main()

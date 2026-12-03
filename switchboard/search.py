@@ -12,9 +12,10 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
 import time
 
-from .core import STATE, _prompt_text, _tool_line
+from .core import STATE, _prompt_text, _tool_line, record
 from .redact import redact
 
 DB = os.path.join(STATE, "search.db")
@@ -46,6 +47,11 @@ def connect():
         db.execute("PRAGMA user_version = 4")
         db.commit()
     return db
+
+
+def reader():
+    """Only to read: never changes the index, and never waits long for it."""
+    return sqlite3.connect(f"file:{urllib.parse.quote(DB)}?mode=ro", uri=True, timeout=2)
 
 
 def _clean_old(db, force=False):
@@ -82,56 +88,60 @@ def _forget(db, sid):
 
 
 def _index_file(db, sid, path, start):
-    """Read path from byte `start` to its last complete line. Returns new offset."""
+    """Read path from byte `start` to its last complete line, a line at a time (some are
+    gigabytes). Returns new offset. Nothing is committed here: all of it counts, or none."""
     rows, use = [], {}
+    pos = start
+
+    def flush():
+        db.executemany("INSERT INTO msgs(sid, role, ts, text) VALUES(?,?,?,?)", rows)
+        rows.clear()
     with open(path, "rb") as fh:
         fh.seek(start)
-        data = fh.read()
-    end = data.rfind(b"\n")
-    if end < 0:
-        return start
-    for raw in data[:end].split(b"\n"):
-        if b'"user"' not in raw and b'"assistant"' not in raw:
-            continue
-        try:
-            e = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(e, dict) or not isinstance(e.get("message"), dict):
-            continue
-        ts = e.get("timestamp", "")
-        msg = e["message"]
-        if e.get("type") == "user":
-            t = _prompt_text(e)
-            if t:
-                rows.append((sid, "user", ts, redact(t)))
-            continue
-        for x in msg.get("content") or []:
-            if not isinstance(x, dict):
+        for raw in fh:
+            if not raw.endswith(b"\n"):
+                break                                 # still being written
+            pos += len(raw)
+            if b'"user"' not in raw and b'"assistant"' not in raw:
                 continue
-            if x.get("type") == "text" and str(x.get("text") or "").strip():
-                rows.append((sid, "claude", ts, redact(x["text"])))
-            elif x.get("type") == "tool_use":
-                rows.append((sid, "tool", ts,
-                             redact(_tool_line(x.get("name", "tool"), x.get("input")))))
-        u, mid = msg.get("usage"), msg.get("id")
-        # Claude writes one line per part of a reply, each repeating the same
-        # usage: count each reply (message id) once.
-        if u and mid and ts:
-            cur = db.execute("INSERT OR IGNORE INTO msgids VALUES(?, ?)", (mid, sid))
-            if cur.rowcount:
-                d = use.setdefault(_local_day(ts), [0, 0, 0, 0])
-                d[0] += u.get("input_tokens", 0) or 0
-                d[1] += u.get("output_tokens", 0) or 0
-                d[2] += u.get("cache_read_input_tokens", 0) or 0
-                d[3] += u.get("cache_creation_input_tokens", 0) or 0
-    db.executemany("INSERT INTO msgs(sid, role, ts, text) VALUES(?,?,?,?)", rows)
+            e = record(raw)
+            if e is None or not isinstance(e.get("message"), dict):
+                continue
+            ts = e.get("timestamp") if isinstance(e.get("timestamp"), str) else ""
+            msg = e["message"]
+            if e.get("type") == "user":
+                t = _prompt_text(e)
+                if t:
+                    rows.append((sid, "user", ts, redact(t)))
+                continue
+            c = msg.get("content")
+            for x in c if isinstance(c, list) else []:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "text" and isinstance(x.get("text"), str) and x["text"].strip():
+                    rows.append((sid, "claude", ts, redact(x["text"])))
+                elif x.get("type") == "tool_use":
+                    rows.append((sid, "tool", ts,
+                                 redact(_tool_line(str(x.get("name") or "tool"), x.get("input")))))
+            if len(rows) > 2000:
+                flush()
+            u, mid = msg.get("usage"), msg.get("id")
+            # Claude writes one line per part of a reply, each repeating the same
+            # usage: count each reply (message id) once.
+            if isinstance(u, dict) and isinstance(mid, str) and mid and ts:
+                cur = db.execute("INSERT OR IGNORE INTO msgids VALUES(?, ?)", (mid, sid))
+                if cur.rowcount:
+                    d = use.setdefault(_local_day(ts), [0, 0, 0, 0])
+                    for n, k in enumerate(("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                           "cache_creation_input_tokens")):
+                        d[n] += u[k] if isinstance(u.get(k), int) else 0
+    flush()
     for day, (a, b, c, d) in use.items():
         db.execute("""INSERT INTO usage VALUES(?,?,?,?,?,?) ON CONFLICT(sid, day) DO UPDATE SET
                       input=input+excluded.input, output=output+excluded.output,
                       cache_read=cache_read+excluded.cache_read,
                       cache_write=cache_write+excluded.cache_write""", (sid, day, a, b, c, d))
-    return start + end + 1
+    return pos
 
 
 def update(sessions, progress=None, block=False, clean=False):
@@ -143,10 +153,34 @@ def update(sessions, progress=None, block=False, clean=False):
         fcntl.flock(lockfh, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
     except OSError:
         return None
+    try:
+        return _update(sessions, progress, clean)
+    finally:
+        lockfh.close()
+
+
+def _damaged(e):
+    return isinstance(e, sqlite3.DatabaseError) and any(
+        w in str(e) for w in ("malformed", "not a database", "disk image"))
+
+
+def _update(sessions, progress, clean):
     t0 = time.time()
-    db = connect()
-    _clean_old(db, clean)
+    try:
+        db = connect()
+        _clean_old(db, clean)
+        db.execute("SELECT count(*) FROM files").fetchone()
+    except sqlite3.DatabaseError as e:
+        if not _damaged(e):
+            raise
+        for end in ("", "-wal", "-shm"):             # put it aside and read everything again
+            if os.path.exists(DB + end):
+                os.replace(DB + end, DB + ".bad" + end)
+        db = connect()
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
+    if not sessions and known:                       # the list couldn't be read: forget nothing
+        db.close()
+        return 0, 0.0
     live_ids = {s["id"] for s in sessions}
     for sid in set(known) - live_ids:                        # binned / gone
         _forget(db, sid)
@@ -167,7 +201,13 @@ def update(sessions, progress=None, block=False, clean=False):
             off = 0
         try:
             new = _index_file(db, s["id"], s["path"], off)
-        except OSError:
+        except sqlite3.DatabaseError as e:
+            if _damaged(e):
+                raise
+            db.rollback()
+            continue
+        except Exception:                            # one odd file must not stop the others
+            db.rollback()
             continue
         db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (s["id"], mark(s), new))
         db.commit()
@@ -175,7 +215,6 @@ def update(sessions, progress=None, block=False, clean=False):
         if progress:
             progress(i + 1, len(todo))
     db.close()
-    lockfh.close()
     return n, round(time.time() - t0, 1)
 
 
@@ -187,32 +226,37 @@ def _fts_query(q):
     return " ".join(parts)
 
 
-def search(q, limit=3000):
+def search(q, limit=600):
     """{session id: (number of matches, best snippet)} for a query, best first."""
     fq = _fts_query(q)
     if not fq or not os.path.exists(DB):
         return {}
-    db = connect()
     try:
+        db = reader()
+    except sqlite3.Error:
+        return {}
+    try:
+        # best first, with a piece of the text; then every other session that matches
         rows = db.execute("SELECT sid, rank, snippet(msgs, 3, '«', '»', '…', 14) FROM msgs "
                           "WHERE msgs MATCH ? ORDER BY rank LIMIT ?", (fq, limit)).fetchall()
-    except sqlite3.OperationalError:
+        counts = dict(db.execute("SELECT sid, count(*) FROM msgs WHERE msgs MATCH ? GROUP BY sid", (fq,)))
+    except sqlite3.Error:
         return {}
     finally:
         db.close()
     out = {}
-    for sid, rank, snip in rows:
-        if sid in out:
-            out[sid] = (out[sid][0] + 1, out[sid][1])
-        else:
-            out[sid] = (1, " ".join(snip.split()))
+    for sid, _rank, snip in rows:
+        if sid not in out:
+            out[sid] = (counts.get(sid, 1), " ".join(snip.split()))
+    for sid, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        out.setdefault(sid, (n, ""))
     return out
 
 
 def usage_by_day(days=30):
     if not os.path.exists(DB):
         return []
-    db = connect()
+    db = reader()
     since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
     rows = db.execute("SELECT day, sum(input), sum(output), sum(cache_read), sum(cache_write) "
                       "FROM usage WHERE day >= ? GROUP BY day ORDER BY day", (since,)).fetchall()
@@ -223,7 +267,7 @@ def usage_by_day(days=30):
 def usage_by_session(days=None):
     if not os.path.exists(DB):
         return {}
-    db = connect()
+    db = reader()
     q = ("SELECT sid, sum(input), sum(output), sum(cache_read), sum(cache_write) FROM usage "
          + ("WHERE day >= ? " if days else "") + "GROUP BY sid")
     args = (time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400)),) if days else ()
@@ -235,7 +279,7 @@ def usage_by_session(days=None):
 def status():
     if not os.path.exists(DB):
         return "not built yet"
-    db = connect()
+    db = reader()
     n = db.execute("SELECT count(*) FROM files").fetchone()[0]
     m = db.execute("SELECT count(*) FROM msgs").fetchone()[0]
     db.close()

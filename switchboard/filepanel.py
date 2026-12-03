@@ -47,7 +47,9 @@ class FilePanel(Gtk.Box):
         top.set_line_wrap(True)
         self.pack_start(top, False, False, 0)
         self.list = Gtk.ListBox(activate_on_single_click=False)   # one click previews, two open
-        self.list.connect("row-selected", lambda _l, r: r is not None and self.show(r.path))
+        self.filling = False
+        self.list.connect("row-selected", lambda _l, r: r is not None and not self.filling
+                          and self.show(r.path))
         self.list.connect("row-activated", lambda _l, r: self.open(r.path))
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -101,10 +103,13 @@ class FilePanel(Gtk.Box):
         threading.Thread(target=work, daemon=True).start()
 
     def fill(self, gen, found):
-        if gen != self.gen or [(r.path, r.there) for r in self.list.get_children()
-                               if hasattr(r, "path")] == [(p, o) for p, _t, o in found] and found:
+        if gen != self.gen:
             return
-        keep = self.path
+        if [(r.path, r.there) for r in self.list.get_children()
+                if hasattr(r, "path")] == [(p, o) for p, _t, o in found] and found:
+            self.again()
+            return
+        keep, self.filling = self.path, True
         for r in self.list.get_children():
             r.destroy()
         for p, t, there in found:
@@ -128,6 +133,20 @@ class FilePanel(Gtk.Box):
             self.list.add(r)
         self.list.show_all()
         self._buttons()
+        self.filling = False
+        self.again()
+
+    def _stamp(self, path):
+        try:
+            st = os.stat(path)
+            return (path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (path, 0, 0)
+
+    def again(self):
+        """Show the chosen file afresh if it has changed, and only then."""
+        if self.path and self._stamp(self.path) != getattr(self, "shown", None):
+            self.show(self.path)
 
     def page(self, body, css=""):
         ctx = self.win.get_style_context()
@@ -143,14 +162,15 @@ class FilePanel(Gtk.Box):
         self.stack.set_visible_child_name("web")
 
     def show(self, path):
-        self.path = path
+        self.path, self.shown = path, self._stamp(path)
         self._buttons()
         ext = os.path.splitext(path)[1].lower()
         try:
             if not os.path.isfile(path):
                 return self.page("<p>It is no longer there (moved, deleted, or a drive is unplugged).</p>")
             if ext in PICTURES:
-                if os.path.getsize(path) > 30_000_000:
+                _kind, wide, high = GdkPixbuf.Pixbuf.get_file_info(path)
+                if os.path.getsize(path) > 30_000_000 or wide * high > 60_000_000:
                     return self.page("<p>Too big to show here. Press Open.</p>")
                 self.pic.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(path, 520, 520))
                 self.stack.set_visible_child_name("pic")

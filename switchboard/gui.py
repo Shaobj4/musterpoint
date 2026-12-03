@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
-from . import (activity, agents, claims, context, family, handover, mic, nextmsg, pickup, retire,   # noqa: E402
+from . import (activity, agents, claims, config, context, family, handover, mic, nextmsg, pickup, retire,   # noqa: E402
                todo)
 from .badges import badge                      # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
@@ -203,6 +203,8 @@ class Sessions(Gtk.Window):
         self.connect("delete-event", self.on_quit)
         self.connect("destroy", Gtk.main_quit)
 
+        for bad in config.PROBLEM:
+            GLib.idle_add(self.say, f"⚠ Your settings file ({short_dir(config.CONFIG_FILE)}): {bad}")
         gone = purge_old()
         if gone:
             self.say(f"Bin: {gone} session(s) older than {BIN_DAYS} days deleted for good.")
@@ -212,7 +214,7 @@ class Sessions(Gtk.Window):
 
     def apply_theme(self, name, refresh=True):
         """Repaint Switchboard in one of the built-in themes, or follow the desktop."""
-        global GREEN, PURPLE, AMBER
+        global GREEN, PURPLE, AMBER, RED
         screen = Gdk.Screen.get_default()
         if self._prov:
             Gtk.StyleContext.remove_provider_for_screen(screen, self._prov)
@@ -229,6 +231,7 @@ class Sessions(Gtk.Window):
         for old, n in zip((b"#56d364", b"#c9a8ff", b"#e3b341"), new):
             css = css.replace(old, n.encode())
         GREEN, PURPLE, AMBER = new
+        RED = t["red"] if t else "#f85149"
         if t:
             css = css.replace(b"#a371f7", t["accent"].encode())   # cards follow the theme
             css += theme_css(t).encode()
@@ -281,7 +284,10 @@ class Sessions(Gtk.Window):
             self.say(f"🔍 size: {pct}%")
 
     def on_cpu_model(self, b):
-        set_own_device("cpu" if b.get_active() else "gpu")
+        bad = set_own_device("cpu" if b.get_active() else "gpu")
+        if bad:
+            self.say(f"❌ {bad}")
+            return
         stopped = stop_own_llm()
         self.say("🧠 local model will run in " + ("normal memory (slower, graphics card stays free)"
                  if b.get_active() else "graphics memory (faster)")
@@ -867,8 +873,9 @@ class Sessions(Gtk.Window):
             self._section(self.today_box, "Done", d.get("done"), "✅")
             self._section(self.today_box, "Worth doing today", d.get("suggestions"), "💡")
         elif not busy:
-            l = Gtk.Label(label="The background helper writes this every morning after 6. "
-                                "Or press “Write it now”.", margin=30)
+            l = Gtk.Label(label="With a local model set up, the background helper writes this every "
+                                "morning after 6. Or press “Write it now”.", margin=30)
+            l.set_line_wrap(True)
             l.get_style_context().add_class("sb-dim")
             self.today_box.pack_start(l, False, False, 0)
         self.today_box.show_all()
@@ -1058,7 +1065,11 @@ class Sessions(Gtk.Window):
         if TODO_FILE:
             any_ = self.render_todo() or any_
         if not any_:
-            l = Gtk.Label(label="Nothing is waiting on you. 🎉", margin=40)
+            none = not any(os.path.exists(summary_path(s["id"])) for s in self.sessions)
+            l = Gtk.Label(label="Nothing is waiting on you. 🎉" if not none else
+                          "No open session is asking you anything. 🎉\n\nTo also find unanswered "
+                          "questions in older sessions, set up a local model (see the README).", margin=40)
+            l.set_line_wrap(True)
             l.get_style_context().add_class("sb-dim")
             self.needs_box.pack_start(l, False, False, 0)
         self.needs_box.show_all()
@@ -1177,7 +1188,7 @@ class Sessions(Gtk.Window):
         if r is None:
             return
         cwd = s.get("cwd") if s.get("cwd") and os.path.isdir(s["cwd"]) else HOME
-        ok, why = start_session({"cwd": cwd, "name": "Second opinion", "remote": True,
+        ok, why = start_session({"cwd": cwd, "name": "Second opinion", "remote": remote_default(),
                                  "message": r[1]})
         if not ok:
             claims.drop_second(cid)
@@ -1382,7 +1393,8 @@ class Sessions(Gtk.Window):
             if hasattr(w, "sb_active") and w.sb_active():
                 return True                             # speaking into a box
             return isinstance(w, Gtk.Container) and any(has_text(c) for c in w.get_children())
-        return has_text(self.needs_box)
+        f = self.get_focus()                          # you have just clicked into an empty box
+        return has_text(self.needs_box) or isinstance(f, Gtk.Entry) and f.is_ancestor(self.needs_box)
 
     def _todo_row(self, it):
         v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -1439,7 +1451,7 @@ class Sessions(Gtk.Window):
                             "nothing. It uses some of your Claude allowance.", "Check"):
             return
         ids, msg = claims.ask_about_todo(its)
-        ok, why = start_session({"cwd": HOME, "name": "Check my to-do answers", "remote": True,
+        ok, why = start_session({"cwd": HOME, "name": "Check my to-do answers", "remote": remote_default(),
                                  "message": msg})
         if not ok:
             for i in ids:
@@ -1567,6 +1579,8 @@ class Sessions(Gtk.Window):
             if col_i in (C_WHEN, C_SIZE, C_DIR):
                 cell.set_property("foreground-rgba", None)
             col = Gtk.TreeViewColumn(name, cell, **{"markup" if markup else "text": col_i})
+            if markup:
+                col.set_cell_data_func(cell, self.draw_cell, col_i)
             col.set_sort_column_id(sort_i)
             col.set_clickable(True)
             col.set_resizable(True)
@@ -1587,6 +1601,11 @@ class Sessions(Gtk.Window):
         sw.add(self.view)
         v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         v.pack_start(sw, True, True, 0)
+        self.list_note = Gtk.Label(xalign=0, margin_start=14, margin_end=14, margin_top=4, margin_bottom=4)
+        self.list_note.set_line_wrap(True)
+        self.list_note.get_style_context().add_class("sb-dim")
+        self.list_note.set_no_show_all(True)
+        v.pack_start(self.list_note, False, False, 0)
         v.pack_start(self.build_actions(), False, False, 0)
         return v
 
@@ -1818,6 +1837,14 @@ class Sessions(Gtk.Window):
         m, n = model[a][C_MTIME], model[b][C_MTIME]   # within each: newest first
         return (m < n) - (m > n)
 
+    def draw_cell(self, _col, cell, model, it, n):
+        """On the selected row, text keeps the row's own colour: green on a green highlight
+        can't be read."""
+        mk = model[it][n] or ""
+        if "foreground=" in mk and self.view.get_selection().iter_is_selected(it):
+            mk = re.sub(r' foreground="[^"]*"', "", mk)
+        cell.set_property("markup", mk)
+
     def status_markup(self, s, live):
         lv = live.get(s["id"])
         if lv and lv["status"] == "waiting":
@@ -1908,6 +1935,7 @@ class Sessions(Gtk.Window):
         self.live = live_sessions()
         snapshot(self.live, sessions)
         keep = self.selected_ids()
+        place = self.view.get_vadjustment().get_value() if self.view.get_vadjustment() else 0
         self.store.clear()
         for s in sessions:
             self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
@@ -1918,12 +1946,30 @@ class Sessions(Gtk.Window):
         for row in self.sort:
             if row[C_ID] in keep:
                 sel.select_iter(row.iter)
+        if place:                                     # where you had scrolled to
+            GLib.idle_add(lambda: (self.view.get_vadjustment().set_value(place), False)[1])
         self.update_summary()
         self.show_details()
         self.rebuild_nav()
+        self.show_note()
         if self.view_key == "needs" and not self.typing_answer():
             self.render_needs()
         self.build_index_async()            # incremental: only new text is read
+
+    def show_note(self):
+        """Under the list: why it is empty, or what isn't shown."""
+        small = [s for s in self.sessions if is_small(s) and not s["archived"] and s["id"] not in self.live]
+        text = ""
+        if not self.sessions:
+            text = (f"No sessions yet. Switchboard looks in {short_dir(PROJECTS)}. Press New to start one."
+                    if not no_claude() else no_claude())
+        elif small and not self.show_small.get_active() and self.view_key == "all":
+            text = (f"{len(small)} very short session{'s are' if len(small) != 1 else ' is'} not shown. "
+                    "To see them: ☰ > Settings > Show very short sessions")
+        elif CFG.get("demo"):
+            text = "This is the demo: made-up sessions."
+        self.list_note.set_text(text)
+        self.list_note.set_visible(bool(text))
 
     def tick(self):
         try:
@@ -1960,8 +2006,13 @@ class Sessions(Gtk.Window):
         # a fork, a part 2 or a session started elsewhere: read the list again
         new = [k for k, v in live.items() if k and v["kind"] == "interactive"
                and (k not in self.by_id or not os.path.exists(self.by_id[k]["path"]))]
+        tried = getattr(self, "_reload_tries", {})
+        new = [k for k in new if tried.get(k, 0) < 3 or time.time() - tried.get(k + "@", 0) > 300]
         if new and time.time() - getattr(self, "_reloaded", 0) > 20:
-            self._reloaded = time.time()
+            self._reloaded = time.time()             # one with no messages yet has no file: look
+            for k in new:                            # three times, then every 5 minutes
+                tried[k], tried[k + "@"] = tried.get(k, 0) + 1, time.time()
+            self._reload_tries = tried
             self.reload()
         self.check_summaries()
         if getattr(self, "_ticks", 0) % 12 == 11:     # about once a minute
@@ -1986,8 +2037,7 @@ class Sessions(Gtk.Window):
             except OSError:
                 return False
             return st.st_size != s["size"]
-        others = any(os.path.exists(p) for p in (os.path.join(agents.CODEX, "sessions"),
-                                                 agents.OPENCODE_DB))
+        others = len(self.agents_here) > 1 or any(agents.program(a) for a in agents.SOURCES)
         if getattr(self, "_growing", False) or not (
                 others or any(changed(s) for s in self.sessions)):
             return
@@ -2007,8 +2057,10 @@ class Sessions(Gtk.Window):
             return
         for row in self.store:
             s, n = self.by_id.get(row[C_ID]), new.get(row[C_ID])
-            if not s or not n or (s["size"], s["mtime"], s["title"]) == (
-                    n["size"], n["mtime"], n["title"]):
+            if s:
+                row[C_WHEN] = ago((n or s)["mtime"])
+            if not s or not n or all(s.get(k) == n.get(k) for k in (
+                    "size", "mtime", "title", "path", "cwd", "in_archive")):
                 continue
             s.update(n)
             row[C_TITLE], row[C_WHEN], row[C_SIZE] = s["title"], ago(s["mtime"]), self.size_markup(s)
@@ -2133,6 +2185,7 @@ class Sessions(Gtk.Window):
         if getattr(self, "_search_timer", None):
             GLib.source_remove(self._search_timer)
             self._search_timer = None
+        self._search_no = getattr(self, "_search_no", 0) + 1     # a search still running is out of date
         if not q or not self.inside.get_active() or len(q) < 2:
             self.hits = None
             self.index_lbl.set_text("")
@@ -2145,17 +2198,31 @@ class Sessions(Gtk.Window):
         self._search_timer = None
         from . import search as srch
         q = self.search.get_text().strip()
-        self.hits = srch.search(q)
+        self._search_no = no = getattr(self, "_search_no", 0) + 1
+
+        def work():
+            try:
+                hits = srch.search(q)
+            except Exception:
+                hits = {}
+            GLib.idle_add(lambda: (no == self._search_no and self._found(hits), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def _found(self, hits):
+        self.hits = hits
         n = sum(c for c, _ in self.hits.values())
         self.index_lbl.set_markup(f"<small>{n} match{'es' if n != 1 else ''} in "
                                   f"{len(self.hits)} session{'s' if len(self.hits) != 1 else ''}"
                                   "</small>")
         self._restyle_hits()
         self.filter.refilter()
-        if self.view_key == "needs":
+        if self.view_key in ("needs", "today", "usage"):
             for r in self.nav.get_children():
                 if r.key == "all":
                     self.nav.select_row(r)
+        elif self.pages.get_visible_child_name() == "chat":
+            self.hide_chat()
         return False
 
     def _restyle_hits(self):
@@ -2243,7 +2310,7 @@ class Sessions(Gtk.Window):
                                     False, False, 0)
             if lv["remote"]:
                 self.d_pills.pack_start(self._pill("📱 on your phone", "sb-phone"), False, False, 0)
-            elif not lv.get("tmux"):
+            elif not lv.get("tmux") and lv.get("kind") != "agent":
                 self.d_pills.pack_start(self._pill("plain tab: type /remote-control", "sb-warn"),
                                         False, False, 0)
         else:
@@ -2295,7 +2362,8 @@ class Sessions(Gtk.Window):
             busy = self._sum_running and getattr(self, "_sum_doing", None) == s["id"]
             self.render_summary(s, busy=busy)
             rec, stale = cached_summary(s)
-            if needs_summary(s) and self.auto_sum.get_active() and not busy:
+            if needs_summary(s) and self.auto_sum.get_active() and not busy \
+                    and time.time() - getattr(self, "_no_model", 0) > 600:
                 self.request_summary(s["id"])
 
     # ---- summary (local model) ---------------------------------------------------------
@@ -2388,18 +2456,35 @@ class Sessions(Gtk.Window):
                             "card is busy (a game, say), and you can keep using the app.", "Start"):
             return
         from .watch import gpu_busy
+        if getattr(self, "_sum_all", False):
+            self.say("Already summarising them all: it carries on in the background.")
+            return
+        self._sum_all = True
         self.say(f"✨ summarising {len(todo)} sessions in the background…")
 
         def work():
-            done = 0
+            done = bad = 0
+            url, why = ensure_llm()                   # can take two minutes to start
+            if not url:
+                self._sum_all = False
+                GLib.idle_add(self.say, f"❌ can't summarise: {why}")
+                return
             for s in todo:
                 while gpu_busy():
                     time.sleep(30)
-                ok, rec = summarise(s)
+                try:
+                    ok, rec = summarise(s)
+                except Exception as e:
+                    ok, rec = False, str(e)
+                bad = 0 if ok else bad + 1
+                if bad >= 5:
+                    GLib.idle_add(self.say, f"  ❌ stopped after 5 failures in a row: {rec}")
+                    break
                 done += ok
                 if done % 10 == 0 and ok:
                     GLib.idle_add(self.say, f"  ✨ {done} of {len(todo)} done")
                     GLib.idle_add(self.refresh_groups)
+            self._sum_all = False
             GLib.idle_add(self.say, f"✨ finished: {done} of {len(todo)} summarised and sorted")
             try:
                 family.look(self.sessions)            # the family scan goes with it
@@ -2431,8 +2516,13 @@ class Sessions(Gtk.Window):
                     continue
                 self._sum_doing = sid
                 GLib.idle_add(self._sum_update, sid, True, None)
-                ok, rec = summarise(s)
+                try:
+                    ok, rec = summarise(s)
+                except Exception as e:
+                    ok, rec = False, str(e)
                 self._sum_doing = None
+                if not ok and "no local model answering" in str(rec):
+                    self._no_model = time.time()      # don't ask again for every click
                 GLib.idle_add(self._sum_update, sid, False, None if ok else rec)
                 GLib.idle_add(self.say, f"  ✨ {s['title'][:50]} — "
                               + (f"summarised in {rec['seconds']} s" if ok else f"no summary: {rec}"))
@@ -2470,22 +2560,38 @@ class Sessions(Gtk.Window):
 
     def launch(self, ids):
         ids = [i for i in ids if i in self.by_id and i not in self.live]
+        now = time.time()
+        self._opening = {k: t for k, t in getattr(self, "_opening", {}).items() if now - t < 30}
+        twice = [i for i in ids if i in self._opening]
+        ids = [i for i in ids if i not in self._opening]
+        if twice and not ids:
+            self.say("Already opening: it takes a few seconds to appear.")
+            return
         if not ids:
             self.say("Nothing to open (already open, or nothing selected).")
             return
+        self._opening.update({i: now for i in ids})
         self.say(f"Opening {len(ids)} session{'s' if len(ids) != 1 else ''}, each with "
                  "Remote Control…")
 
         def work():
+            n = 0
             for i in ids:
                 s = self.by_id[i]
-                ok, msg = open_session(s)
+                try:
+                    ok, msg = open_session(s)
+                except Exception as e:
+                    ok, msg = False, str(e)
+                n += ok and agents.agent_of(s) == "claude"
+                if not ok:
+                    self._opening.pop(i, None)
                 GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:60]} — {msg}")
                 if not os.path.exists(s["path"]):      # it came back from the archive
                     GLib.idle_add(lambda: (self.reload(), False)[1])
                 time.sleep(0.8)           # one at a time, so windows open in order
-            GLib.idle_add(self.say, "Done. They appear in the Claude app under Code "
-                                    "within a few seconds.")
+            if n:
+                GLib.idle_add(self.say, f"{n} opened. They appear in the Claude app under Code "
+                                        "within a few seconds.")
         threading.Thread(target=work, daemon=True).start()
 
     def show_chat(self, sid):
@@ -2611,10 +2717,9 @@ class Sessions(Gtk.Window):
 
         def work():
             try:
-                live = live_sessions()
                 for s in todo:
-                    try:
-                        ok, msg = fn(s, live)
+                    try:                              # who is open is looked up for each one:
+                        ok, msg = fn(s, live_sessions())     # you may open one meanwhile
                     except Exception as e:
                         ok, msg = False, str(e)
                     GLib.idle_add(self.say, f"  {mark if ok else '❌'} {s['title'][:60]} — {msg}")
@@ -2662,6 +2767,11 @@ class Sessions(Gtk.Window):
             return True
         if isinstance(self.get_focus(), (Gtk.Editable, Gtk.TextView)):
             return False                              # typing in a box is never a search
+        if self.pages.get_visible_child_name() == "chat":
+            if ev.string and ev.string.isprintable() and not ctrl and self.chat.row.get_sensitive():
+                self.chat.text.grab_focus()           # letters go to the reply, not to a search
+                return self.chat.text.event(ev)
+            return False
         return self.searchbar.handle_event(ev) if not self.search.has_focus() and \
             not ctrl and ev.string and ev.string.isprintable() and \
             k not in (Gdk.KEY_Return, Gdk.KEY_Delete) else False
@@ -3621,12 +3731,29 @@ class Sessions(Gtk.Window):
             model, paths = view.get_selection().get_selected_rows()
             return [model[p][0] for p in paths]
 
+        def in_turn(ids, fn, mark):
+            """In the background: across drives, or with a huge session, it can take minutes."""
+            names = {r[0]: r[1] for r in store}
+
+            def work():
+                for sid in ids:
+                    try:
+                        ok, msg = fn(sid)
+                    except Exception as e:
+                        ok, msg = False, str(e)
+                    GLib.idle_add(self.say, f"  {mark if ok else '❌'} {names.get(sid, sid[:8])[:50]} — {msg}")
+
+                def after():
+                    if d.get_visible():
+                        fill()
+                    self.update_summary()
+                    self.reload()
+                    return False
+                GLib.idle_add(after)
+            threading.Thread(target=work, daemon=True).start()
+
         def do_restore(*_):
-            for sid in picked():
-                ok, msg = restore(sid)
-                self.say(f"  {'↩' if ok else '❌'} {sid[:8]} — {msg}")
-            fill()
-            self.reload()
+            in_turn(picked(), restore, "↩")
 
         def do_delete(ids):
             if not ids:
@@ -3639,11 +3766,7 @@ class Sessions(Gtk.Window):
                                 f"<b>for good</b>?\n\n{listing}\n\nThis cannot be undone.",
                                 "Delete for good", True):
                 return
-            for sid in ids:
-                ok, msg = delete_forever(sid)
-                self.say(f"  {'✖' if ok else '❌'} {sid[:8]} — {msg}")
-            fill()
-            self.update_summary()
+            in_turn(ids, delete_forever, "✖")
 
         hb = d.get_header_bar()
         b = self._btn("Restore", "edit-undo-symbolic", "Put the selected sessions back",
@@ -3749,7 +3872,16 @@ class Sessions(Gtk.Window):
         prog.get_content_area().pack_start(lbl, True, True, 0)
         cancel = prog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         state = {"cancel": False, "closed": False}
-        prog.connect("response", lambda *_: state.update(cancel=True))
+
+        def answered(*_):
+            state["cancel"] = True
+            if state.get("waiting"):                  # the restart never came
+                state["waiting"] = False
+                disarm_reopen()
+                prog.destroy()
+                self.live = live_sessions()
+                self.launch([i for i in self._paused if i in self.by_id])
+        prog.connect("response", answered)
         prog.show_all()
 
         arm_reopen(plan)
@@ -3796,8 +3928,13 @@ class Sessions(Gtk.Window):
                 ui("<b>All paused.</b>\n\n" + "\n".join(lines) +
                    f"\n\n<big><b>Rebooting in {n}…</b></big>")
                 time.sleep(1)
-            GLib.idle_add(self.say, do_reboot())
-            ui("<b>Rebooting…</b> Your sessions reopen after you log in.")
+            msg = do_reboot()
+            GLib.idle_add(self.say, msg)
+            ui("<b>Rebooting…</b> Your sessions reopen after you log in.\n\n" + _esc(msg)
+               + "\n\n<small>Still here? The computer didn't restart. Close this window to reopen "
+               "the sessions that were paused.</small>")
+            state["waiting"] = True
+            GLib.idle_add(cancel.set_label, "Close and reopen sessions")
         threading.Thread(target=work, daemon=True).start()
 
 

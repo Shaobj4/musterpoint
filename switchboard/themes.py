@@ -66,17 +66,6 @@ THEMES = {
 SYSTEM = "System (follow my desktop)"
 
 
-def _lum(hexcol):
-    h = hexcol.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
-    return 0.299 * r + 0.587 * g + 0.114 * b
-
-
-def on_accent(t):
-    """Text colour that reads on the accent colour."""
-    return t["bg"] if _lum(t["accent"]) > 0.55 else "#ffffff"
-
-
 def _lum(h):
     v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
     v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
@@ -86,6 +75,11 @@ def _lum(h):
 def contrast(a, b):
     x, y = sorted((_lum(a), _lum(b)))
     return (y + 0.05) / (x + 0.05)
+
+
+def on_accent(t):
+    """The text colour that is easiest to read on the accent colour."""
+    return max((t["bg"], t["fg"], "#ffffff", "#111111"), key=lambda c: contrast(c, t["accent"]))
 
 
 def _readable(t):
@@ -107,7 +101,7 @@ for _t in THEMES.values():
 
 def theme_css(t):
     """GTK CSS that repaints Switchboard's windows in theme t."""
-    c = dict(t, sel=on_accent(t))
+    c = dict(t, sel=on_accent(t), onred=max(("#ffffff", "#111111"), key=lambda x: contrast(x, t["red"])))
     return """
 @define-color theme_bg_color {bg};
 @define-color theme_fg_color {fg};
@@ -127,7 +121,7 @@ button {{ background: {bg2}; background-image: none; color: {fg}; border-color: 
 button:hover {{ background: {border}; }}
 button:disabled {{ color: {dim}; }}
 button.suggested-action {{ background: {accent}; color: {sel}; border-color: {accent}; }}
-button.destructive-action {{ background: {red}; color: #ffffff; border-color: {red}; }}
+button.destructive-action {{ background: {red}; color: {onred}; border-color: {red}; }}
 button.suggested-action:disabled, button.destructive-action:disabled {{ background: {bg2};
     color: {dim}; border-color: {border}; }}
 headerbar button {{ background: transparent; border-color: transparent; }}

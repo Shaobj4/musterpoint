@@ -26,4 +26,9 @@ if [ "${1:-}" = "--all" ]; then
     done
   fi
 fi
+for d in bin archive; do
+  [ -d "$HOME/.local/share/switchboard/$d" ] || continue
+  n=$(find "$HOME/.local/share/switchboard/$d" -maxdepth 1 -mindepth 1 -type d | wc -l)
+  [ "$n" = 0 ] || echo "Note: $n session(s) are still in $HOME/.local/share/switchboard/$d (reinstall to restore them)."
+done
 echo "Switchboard removed."

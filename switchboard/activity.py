@@ -90,6 +90,16 @@ def line(s, lv):
     return what + (f" · in {where}" if where else "")
 
 
+def _whole_lines(path, start):
+    """Complete lines from start on, one at a time (some files are gigabytes)."""
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        for raw in fh:
+            if not raw.endswith(b"\n"):
+                return
+            yield raw
+
+
 def files(s):
     """[(path, when)] this session made, changed or sent, newest first. Files made only by
     commands aren't recorded, so they can't be listed."""
@@ -103,18 +113,13 @@ def files(s):
         old_size, found = 0, {}
     found = dict(found)
     if size > old_size:
-        with open(path, "rb") as fh:
-            fh.seek(old_size)
-            data = fh.read(size - old_size)
-        end = data.rfind(b"\n") + 1
-        for raw in data[:end].split(b"\n"):
+        end = 0
+        for raw in _whole_lines(path, old_size):
+            end += len(raw)
             if b'"tool_use"' not in raw:
                 continue
-            try:
-                e = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(e, dict):
+            e = core.record(raw)
+            if e is None:
                 continue
             ts = _secs(e.get("timestamp"))
             c = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None

@@ -115,6 +115,9 @@ def main():
     if "--stop" in sys.argv:
         subprocess.run(["pkill", "-f", "^claude 3600$"])
         return
+    if len(sys.argv) > 1 and sys.argv[1].startswith("-"):
+        print(__doc__)
+        return
     home = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "demo-home")
     proj = os.path.join(home, ".claude", "projects")
     live = os.path.join(home, ".claude", "sessions")
@@ -124,7 +127,8 @@ def main():
         os.makedirs(d, exist_ok=True)
     todo = os.path.join(home, "todo.md")
     open(todo, "w").write("# To do\n\n")
-    json.dump({"user_name": "Sam", "llm_url": "http://127.0.0.1:59999", "todo_file": todo},
+    json.dump({"user_name": "Sam", "llm_url": "http://127.0.0.1:59999", "todo_file": todo,
+               "demo": os.environ.get("SB_TESTS") is None},
               open(os.path.join(home, ".config", "switchboard", "config.json"), "w"), indent=2)
     st = {"names": {}, "fav": [], "archived": [], "group": {}, "dismissed": {},
           "alerts": {"needs": True, "finished": True}}

@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""Stands in for the sound recorder: gives back a made-up recording when stopped."""
+import os, shutil, signal, sys, time
+
+signal.signal(signal.SIGINT, lambda *a: (shutil.copy(os.environ["HOME"] + "/speech.wav", sys.argv[-1]), sys.exit(0)))
+open(sys.argv[-1] + ".started", "w").close()
+time.sleep(60)

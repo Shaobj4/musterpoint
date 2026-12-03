@@ -14,7 +14,8 @@ def cli():
     import signal
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)   # quiet when piped into head
     args = sys.argv[1:]
-    gone = purge_old()
+    # never just before you look in the Bin, or ask for something back
+    gone = 0 if {"--restore", "--bin", "--empty-bin"} & set(args) else purge_old()
     if gone:
         print(f"(Bin: {gone} session(s) older than {BIN_DAYS} days deleted for good)")
     ids = [a for a in args if UUID.match(a)]
@@ -37,10 +38,22 @@ def cli():
                     print(f"  {i['title'][:60]:60}  binned "
                           f"{time.strftime('%d %b %H:%M', time.localtime(i['deleted_at']))}")
                 return
-            ids = [i["id"] for i in items]
+            ids = [i["id"] for i in items if not ids or i["id"] in ids]
         for sid in ids:
             ok, msg = (delete_forever if "--empty-bin" in args else restore)(sid)
             print(f"  {'✓' if ok else '✗'} {sid} — {msg}")
+        return
+    # these need no list of sessions, so they are quick even the first time
+    if "--stop-watch" in args:
+        from .watch import stop
+        print(stop())
+        return
+    if "--stop-phone-page" in args:
+        from . import phone
+        if "--off" in args:
+            phone.switch(False)
+            phone.start_at_login(False)
+        print(phone.stop())
         return
     sessions = all_sessions()
     live = live_sessions()
@@ -58,17 +71,6 @@ def cli():
         ok, rec = make_digest(sessions)
         print(json.dumps(rec["digest"], indent=1) + f"\n({rec['model']}, {rec['seconds']} s, "
               f"{len(rec['sessions'])} sessions)" if ok else f"  ✗ {rec}")
-        return
-    if "--stop-watch" in args:
-        from .watch import stop
-        print(stop())
-        return
-    if "--stop-phone-page" in args:
-        from . import phone
-        if "--off" in args:
-            phone.switch(False)
-            phone.start_at_login(False)
-        print(phone.stop())
         return
     if "--phone-page" in args:
         from .phone import main as phone_main
@@ -101,7 +103,7 @@ def cli():
     if "--move" in args:
         target = args[-1]
         for sid in ids:
-            ok, msg = rehome(by_id[sid], target, live) if sid in by_id else (False, "no such session")
+            ok, msg = rehome(by_id[sid], target) if sid in by_id else (False, "no such session")
             print(f"  {'✓' if ok else '✗'} {sid} — {msg}")
         return
     if "--phone-on" in args or "--phone-off" in args:
@@ -114,7 +116,7 @@ def cli():
             if sid not in by_id:
                 print(f"  ✗ {sid} — no such session")
                 continue
-            ok, msg = move_to_bin(by_id[sid], live)
+            ok, msg = move_to_bin(by_id[sid])
             print(f"  {'✓' if ok else '✗'} {by_id[sid]['title'][:60]} — {msg}")
         return
     if "--reopen" in args:

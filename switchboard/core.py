@@ -84,6 +84,8 @@ CLAUDE = _find_claude() or os.path.join(HOME, ".local", "bin", "claude")
 
 def no_claude():
     """Why no session can be opened, or ""."""
+    if CFG.get("demo"):
+        return "this is the demo: its made-up sessions can't be opened"
     return "" if os.access(CLAUDE, os.X_OK) else (
         "Claude Code wasn't found. Install it, or set \"claude_bin\" to its full path in "
         "~/.config/switchboard/config.json")
@@ -120,18 +122,51 @@ def tmux_safe(text):
     return str(text).replace("#", "##")
 
 
-def atomic_write(path, text, mode=None):
+def _sync(path):
+    """Make sure a file or folder is really on the drive, not only in memory."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass                                         # some drives can't: nothing more to do
+    finally:
+        os.close(fd)
+
+
+def _sync_tree(path):
+    if os.path.islink(path):
+        return
+    if os.path.isdir(path):
+        for d, _s, fs in os.walk(path):
+            for f in fs:
+                if not os.path.islink(os.path.join(d, f)):
+                    _sync(os.path.join(d, f))
+            _sync(d)
+    else:
+        _sync(path)
+
+
+def atomic_write(path, text, mode=None, safe=False):
     """Write a file in one step, via a temporary file unique to this writer, so two
-    writers (the window and the background helper) can never clash."""
+    writers (the window and the background helper) can never clash. safe: also wait
+    until it would survive a power cut."""
     import tempfile
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(prefix=".sb-", dir=d)
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
             fh.write(text)
+            if safe:
+                fh.flush()
+                os.fsync(fh.fileno())
         if mode is not None:
             os.chmod(tmp, mode)
         os.replace(tmp, path)
+        if safe:
+            _sync(d)
     except BaseException:
         try:
             os.remove(tmp)
@@ -152,6 +187,31 @@ def _private_dir(path):
 
 # ---- reading the conversations ----------------------------------------------
 
+HALF = re.compile(rb"\\u[dD][89a-fA-F]")
+
+
+def _whole(x):
+    """Half an emoji (text cut in the middle) can't be shown, searched or saved."""
+    if isinstance(x, str):
+        return x.encode("utf-8", "replace").decode()
+    if isinstance(x, list):
+        return [_whole(v) for v in x]
+    if isinstance(x, dict):
+        return {_whole(k): _whole(v) for k, v in x.items()}
+    return x
+
+
+def record(raw):
+    """One line of a conversation as a record, or None if it isn't one."""
+    try:
+        e = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(e, dict):
+        return None
+    return _whole(e) if HALF.search(raw) else e
+
+
 def _lines(fh, start, length):
     fh.seek(start)
     chunk = fh.read(length)
@@ -159,11 +219,8 @@ def _lines(fh, start, length):
     if start > 0:
         lines = lines[1:]            # first line is cut in half: skip it
     for raw in lines:
-        try:
-            e = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(e, dict):
+        e = record(raw)
+        if e is not None:
             yield e
 
 
@@ -190,7 +247,7 @@ def _prompt_text(entry):
     return "" if NOTES.match(c) else c
 
 
-def read_meta(path):
+def read_meta(path, before=None):
     """Folder, title and first words of one conversation (secrets hidden), reading
     only its two ends (some files are hundreds of MB; the title is re-written near the end)."""
     from .redact import redact
@@ -200,7 +257,7 @@ def read_meta(path):
             "first_prompt": "", "cwds": []}
     with open(path, "rb") as fh:
         for e in _lines(fh, 0, 256 * 1024):
-            if not meta["cwd"] and e.get("cwd"):
+            if not meta["cwd"] and isinstance(e.get("cwd"), str):
                 meta["cwd"] = e["cwd"]
             if not meta["first_prompt"]:
                 meta["first_prompt"] = redact(_prompt_text(e))[:200]
@@ -209,16 +266,32 @@ def read_meta(path):
         tail = 4 * 1024 * 1024
         for e in _lines(fh, max(0, size - tail), tail):
             t = e.get("type")
-            if t == "custom-title" and e.get("customTitle"):
-                meta["custom"] = redact(e["customTitle"])
-            elif t == "ai-title" and e.get("aiTitle"):
-                meta["ai"] = redact(e["aiTitle"])
-            elif t == "last-prompt" and e.get("lastPrompt"):
-                meta["last_prompt"] = redact(e["lastPrompt"])[:200]
-            if not meta["cwd"] and e.get("cwd"):
-                meta["cwd"] = e["cwd"]
-            if e.get("cwd") and e["cwd"] not in meta["cwds"]:
-                meta["cwds"].append(e["cwd"])
+            txt = lambda k: e[k] if isinstance(e.get(k), str) else ""
+            if t == "custom-title" and txt("customTitle"):
+                meta["custom"] = redact(txt("customTitle"))
+            elif t == "ai-title" and txt("aiTitle"):
+                meta["ai"] = redact(txt("aiTitle"))
+            elif t == "last-prompt" and txt("lastPrompt"):
+                meta["last_prompt"] = redact(txt("lastPrompt"))[:200]
+            if not meta["cwd"] and txt("cwd"):
+                meta["cwd"] = txt("cwd")
+            if txt("cwd") and txt("cwd") not in meta["cwds"]:
+                meta["cwds"].append(txt("cwd"))
+        if size > tail and not (meta["custom"] or meta["ai"]):
+            if before and (before.get("custom") or before.get("ai")):
+                meta["custom"], meta["ai"] = before.get("custom") or "", before.get("ai") or ""
+            else:                                     # named long ago: look once through it all
+                fh.seek(0)
+                for raw in fh:
+                    if fh.tell() > size - tail:
+                        break
+                    if b'-title"' not in raw or len(raw) > 4000:
+                        continue
+                    e = record(raw) or {}
+                    for kind, key, to in (("custom-title", "customTitle", "custom"),
+                                          ("ai-title", "aiTitle", "ai")):
+                        if e.get("type") == kind and isinstance(e.get(key), str) and e[key]:
+                            meta[to] = redact(e[key])
     return meta
 
 
@@ -231,7 +304,8 @@ def folder_key(path):
 def load_homes():
     try:
         with open(HOMES) as fh:
-            return json.load(fh)
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -306,6 +380,7 @@ def all_sessions():
     try:
         with open(INDEX) as fh:
             cache = json.load(fh)
+        cache = cache if isinstance(cache, dict) else {}
     except (OSError, ValueError):
         cache = {}
     fresh, out = {}, []
@@ -336,8 +411,8 @@ def all_sessions():
                 meta = c["meta"]
             else:
                 try:
-                    meta = read_meta(p)
-                except OSError:
+                    meta = read_meta(p, c["meta"] if c and c["size"] <= st.st_size else None)
+                except Exception:                    # one odd file must not hide the others
                     continue
             fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
             out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime,
@@ -355,13 +430,16 @@ def all_sessions():
             c = cache.get(p)
             meta = c["meta"] if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime \
                 else read_meta(p)
-        except OSError:
+        except Exception:
             continue
         fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
         out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime, title=title_of(meta),
                         in_archive=False, agent=agent, real=real))
-    os.makedirs(STATE, exist_ok=True)
-    atomic_write(INDEX, json.dumps(fresh))
+    try:                                             # only a shortcut: a full disk must not
+        os.makedirs(STATE, exist_ok=True)            # stop the list
+        atomic_write(INDEX, json.dumps(fresh))
+    except OSError:
+        pass
     st = load_state()
     fav, arch = set(st["fav"]), set(st["archived"])
     for s in out:
@@ -389,10 +467,18 @@ def _is_claude(pid):
         return False
     if not parts:
         return False
-    if os.path.basename(parts[0]) == "claude":
+    if os.path.basename(parts[0]) == "claude" or "/claude/versions/" in parts[0]:
         return True
     return os.path.basename(parts[0]).startswith("node") and any(
         "claude-code" in x or os.path.basename(x) == "claude" for x in parts[1:3])
+
+
+_last_live = {}
+
+
+def _last_live_put(name, sid, info):
+    _last_live[name] = (sid, info)
+    return info
 
 
 def live_sessions():
@@ -413,15 +499,22 @@ def live_sessions():
             # the process is really there and really Claude.
             if not _is_claude(pid):
                 continue
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):
+            # half-written just now? If that process is Claude, count it as open with
+            # the last thing known about it, so nothing is moved from under it
+            old = _last_live.get(n)
+            if old and _is_claude(old[1]["pid"]):
+                out[old[0]] = old[1]
             continue
-        out[d.get("sessionId", "")] = {
+        if not isinstance(d.get("sessionId") or "", str):
+            continue
+        out[d.get("sessionId") or ""] = _last_live_put(n, d.get("sessionId") or "", {
             "pid": pid, "cwd": d.get("cwd", ""), "name": d.get("name", ""),
             "status": d.get("status", ""), "remote": bool(d.get("bridgeSessionId")),
             "waitingFor": d.get("waitingFor") or "",
             "tmux": d.get("tmux", ""), "kind": d.get("kind", ""),
             "bridge": d.get("bridgeSessionId") or "",
-            "since": d.get("statusUpdatedAt") if isinstance(d.get("statusUpdatedAt"), (int, float)) else 0}
+            "since": d.get("statusUpdatedAt") if isinstance(d.get("statusUpdatedAt"), (int, float)) else 0})
     from . import agents
     out.update(agents.live())
     return out
@@ -435,6 +528,20 @@ def boot_time():
     return 0
 
 
+def boot_id():
+    """This start of the computer. Unlike a time, setting the clock doesn't change it."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as fh:
+            return fh.read().strip()
+    except OSError:
+        return boot_time()
+
+
+def this_boot(v):
+    """Is v (as saved in a file) this start? Older files hold the start time."""
+    return v == boot_id() or isinstance(v, (int, float)) and abs(v - boot_time()) < 120
+
+
 def snapshot(live=None, sessions=None):
     """Remember which sessions are open. Only ever written while some are open,
     so the first look after a reboot cannot wipe the list it is meant to restore."""
@@ -443,7 +550,7 @@ def snapshot(live=None, sessions=None):
     if not interactive:
         return None
     titles = {s["id"]: s["title"] for s in (sessions or [])}
-    rec = {"saved_at": time.time(), "boot": boot_time(),
+    rec = {"saved_at": time.time(), "boot": boot_id(),
            "sessions": [{"id": k, "cwd": v["cwd"], "title": titles.get(k, v["name"])}
                         for k, v in sorted(interactive.items())]}
     try:
@@ -452,7 +559,10 @@ def snapshot(live=None, sessions=None):
         if [s["id"] for s in old["sessions"]] == [s["id"] for s in rec["sessions"]] \
                 and old.get("boot") == rec["boot"]:
             return old                       # nothing changed, keep the file quiet
-    except (OSError, ValueError, KeyError):
+        if this_boot(old.get("boot")) and len(rec["sessions"]) < len(old["sessions"]) and (
+                os.path.exists(REOPEN_FLAG) or time.time() < load_state()["lost"].get("expected", 0) + 120):
+            return old                       # they are being closed for a restart: keep the full list
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     os.makedirs(STATE, exist_ok=True)
     # The first save after a reboot would overwrite the list of what was open
@@ -460,11 +570,14 @@ def snapshot(live=None, sessions=None):
     try:
         with open(OPEN_SET) as fh:
             old = json.load(fh)
-        if old.get("boot") != rec["boot"]:
+        if not this_boot(old.get("boot")):
             os.replace(OPEN_SET, PREV_SET)
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
-    atomic_write(OPEN_SET, json.dumps(rec, indent=1))
+    try:
+        atomic_write(OPEN_SET, json.dumps(rec, indent=1), safe=True)
+    except OSError:
+        pass
     return rec
 
 
@@ -505,9 +618,9 @@ def note_lost(prev, live):
 
     def put(st):
         old = st["lost"]
-        ids = old.get("ids", []) if old.get("boot") == boot_time() else []
+        ids = old.get("ids", []) if this_boot(old.get("boot")) else []
         st["lost"] = {"ids": ids + [g for g in gone if g not in ids], "when": time.time(),
-                      "boot": boot_time()}
+                      "boot": boot_id()}
     update_state(put)
     return len(gone)
 
@@ -520,7 +633,7 @@ def expect_closed():
 def lost_sessions(live):
     """Ids closed together during this boot and not open again."""
     rec = load_state()["lost"]
-    if rec.get("boot") != boot_time():
+    if not this_boot(rec.get("boot")):
         return []
     return [i for i in rec.get("ids", []) if i not in live]
 
@@ -565,7 +678,7 @@ def before_reboot(sessions):
         try:
             with open(path) as fh:
                 rec = json.load(fh)
-            if rec.get("boot") != bt:
+            if not this_boot(rec.get("boot")):
                 ids = [s["id"] for s in rec["sessions"]]
                 when = time.strftime("%d %b %H:%M", time.localtime(rec["saved_at"]))
                 return ids, f"open before the reboot (saved {when})"
@@ -670,7 +783,7 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
         return False, f"folder not found: {cwd} (is that drive plugged in?)"
     name = rc_name(("Fork of " if fork else "") + s["title"])
     claude = (f"{shlex.quote(CLAUDE)} --resume {shlex.quote(s['id'])}" + (" --fork-session" if fork else "")
-              + f" {shlex.quote('--remote-control=' + name)}"
+              + (f" {shlex.quote('--remote-control=' + name)}" if CFG.get("remote_control", True) else "")
               + (f" -- {shlex.quote(message)}" if message else ""))
     tag = s["id"][:8] + ("-fork" if fork else "")
     return _launch(claude, s["title"], cwd, tag, use_tmux, tab_tmux)
@@ -782,7 +895,7 @@ def build_command(o):
     extra = (o.get("append_prompt") or "").strip()
     if extra:
         argv += ["--append-system-prompt", extra]
-    if o.get("remote", True):
+    if o.get("remote", CFG.get("remote_control", True)):
         # one word: as two, a name beginning with "-" would be read as another option
         argv += ["--remote-control=" + rc_name(name or os.path.basename(cwd.rstrip("/")) or "new")]
     msg = (o.get("message") or "").strip()
@@ -796,8 +909,15 @@ def build_command(o):
     return argv, ""
 
 
+def remote_default():
+    """Your setting: open sessions so that your phone can reach them too?"""
+    return bool(CFG.get("remote_control", True))
+
+
 def start_session(o, use_tmux=None):
     """Start a brand-new Claude Code session from wizard options. Returns (ok, msg)."""
+    if (o.get("tool") or "claude") == "claude" and no_claude():
+        return False, no_claude()
     argv, problem = build_command(o)
     if problem:
         return False, problem
@@ -847,7 +967,10 @@ def save_preset(name, o):
 
 def _windows():
     out = []
-    r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True).stdout
+    try:
+        r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True).stdout
+    except OSError:
+        return out                                   # not installed (not needed on Wayland)
     for line in r.splitlines():
         p = line.split(None, 3)
         if len(p) == 4 and p[1] != "-1":
@@ -883,6 +1006,9 @@ def focus_session(s, lv):
             run_in_terminal((s.get("title") or tsess)[:40], HOME, ["tmux", "attach", "-t", where])
             return True, ("it was running in the background with no window; opened one "
                           "(closing it just hides it again, the session keeps running)")
+    if wayland():
+        return False, ("on Wayland, Switchboard can't bring other windows to the front. Look for: "
+                       + (s.get("title") or "")[:50])
     return False, ("couldn't find its window (it may be a background tab in another "
                    "window, or renamed). Look for: " + (s.get("title") or "")[:50])
 
@@ -1099,7 +1225,7 @@ def rehome(s, new_cwd, live=None):
             fcntl.flock(lk, fcntl.LOCK_EX)
             homes = load_homes()
             homes[s["id"]] = new_cwd
-            atomic_write(HOMES, json.dumps(homes, indent=1))
+            atomic_write(HOMES, json.dumps(homes, indent=1), safe=True)
     except OSError as e:
         stuck = []
         for src, dst in reversed(done):              # put everything back where it was
@@ -1211,8 +1337,10 @@ def _place(src, target, placing):
             shutil.copytree(src, part, symlinks=True)
         else:
             shutil.copy2(src, part, follow_symlinks=False)
+        _sync_tree(part)                             # on the drive, not only in memory
         placing()
         os.rename(part, target)
+        _sync(os.path.dirname(target))
     except BaseException:
         _drop(part)
         raise
@@ -1230,7 +1358,7 @@ def _belongs(rel):
                for b in (CLAUDE_DIR, os.path.join(CLAUDE_DIR, parts[0])))
 
 
-def _stash(s, root, live, what):
+def _stash_now(s, root, live, what):
     """Move every file Claude keeps for session s into root/<id>/files/... (laid out
     as under ~/.claude) and record it in root/<id>/info.json. Returns (ok, message)."""
     live = live_sessions() if live is None else live
@@ -1244,6 +1372,8 @@ def _stash(s, root, live, what):
     if s.get("in_archive"):
         return False, "it is in the archive; unarchive it first"
     dest = os.path.join(root, s["id"])
+    if not os.path.isfile(s["path"]):
+        return False, "its conversation isn't where it was (moved elsewhere?): refresh the list and try again"
     if os.path.exists(dest):
         return False, f"already in the {what}"
     files = session_files(s)
@@ -1251,63 +1381,141 @@ def _stash(s, root, live, what):
     if odd:
         return False, (f"{short_dir(odd[0])} is reached through a link, so it couldn't be put back "
                        "later; nothing moved")
-    os.makedirs(os.path.join(dest, "files"))
     info = {"id": s["id"], "title": s["title"], "cwd": s.get("cwd", ""),
             "deleted_at": time.time(), "size": sum(du(p) if os.path.isdir(p)
                                                    else os.lstat(p).st_size for p in files),
             # the whole list first: after a crash, nothing moved is missing from it
             "moved": [os.path.relpath(p, CLAUDE_DIR) for p in files]}
-    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1))
+    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1), safe=True)
 
     def placing(rel):
         info["placing"] = rel
         record()
-    record()
+    try:
+        os.makedirs(os.path.join(dest, "files"))
+        record()
+        _sync(root)
+    except OSError as e:                             # nothing has moved: leave nothing behind
+        _clear_empty(dest)
+        return False, f"couldn't move it ({_reason(e)}); nothing moved"
     try:
         for p in files:
             rel = os.path.relpath(p, CLAUDE_DIR)
             _place(p, os.path.join(dest, "files", rel), lambda rel=rel: placing(rel))
     except OSError as e:
-        ok, msg = _unstash(s["id"], root, what)          # put back what had moved
+        ok, msg = _unstash_now(s["id"], root, what)      # put back what had moved
         return False, f"couldn't move it ({_reason(e)}); " + (
             "everything was put back" if ok else f"and not all could be put back: {msg}")
     return True, f"{len(files)} items moved"
 
 
+def _clear_empty(dest):
+    """Remove a finished entry from the bottom up. A folder that still holds a file stays.
+    Returns True when all of it is gone."""
+    for d, _s, _f in os.walk(dest, topdown=False):
+        if d == dest:
+            try:
+                os.unlink(os.path.join(dest, "info.json"))
+            except OSError:
+                pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            return False
+    return not os.path.exists(dest)
+
+
+def _load_info(dest):
+    """An entry's record, or None. If a power cut left it unreadable, it is made again from
+    the files that are there."""
+    try:
+        with open(os.path.join(dest, "info.json")) as fh:
+            info = json.load(fh)
+        if isinstance(info, dict) and isinstance(info.get("moved"), list):
+            return info
+    except (OSError, ValueError):
+        pass
+    top, moved = os.path.join(dest, "files"), []
+    for kind in sorted(os.listdir(top)) if os.path.isdir(top) else []:
+        deep = 2 if kind == "projects" else 1        # projects/<folder>/<item>, tasks/<item>
+        level = [kind]
+        for _ in range(deep):
+            level = [os.path.join(p, n) for p in level if os.path.isdir(os.path.join(top, p))
+                     for n in sorted(os.listdir(os.path.join(top, p)))]
+        moved += [p for p in level if not p.endswith(PART)]
+    if not moved:
+        return None
+    sid = os.path.basename(dest)
+    return {"id": sid, "title": "(recovered) " + sid[:8], "cwd": "", "deleted_at": time.time(),
+            "size": du(top), "moved": moved, "partial": True}
+
+
+@contextlib.contextmanager
+def _store_lock(root, wait=False):
+    """One change at a time in the Bin or archive, whichever window or helper makes it.
+    Yields False if another is under way (and wait is False)."""
+    os.makedirs(STATE, exist_ok=True)
+    name = "bin" if root == BIN else "archive"
+    with open(os.path.join(STATE, f"moving-{name}.lock"), "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+BUSY = "another move is under way: try again when it has finished"
+
+
+def _stash(s, root, live, what):
+    with _store_lock(root, wait=True) as mine:
+        return _stash_now(s, root, live, what) if mine else (False, BUSY)
+
+
 def _unstash(sid, root, what):
+    with _store_lock(root) as mine:
+        return _unstash_now(sid, root, what) if mine else (False, BUSY)
+
+
+def _unstash_now(sid, root, what):
     """Move a session's files back from root/<id> to where they came from."""
     if not UUID.match(sid):
         return False, "not a session id"
     dest = os.path.join(root, sid)
-    try:
-        with open(os.path.join(dest, "info.json")) as fh:
-            info = json.load(fh)
-    except (OSError, ValueError):
+    info = _load_info(dest)
+    if info is None:
         return False, f"not in the {what}"
     for r in info.get("moved", []):
         if not isinstance(r, str) or not _belongs(r):
             return False, f"the {what} record points outside ~/.claude; nothing moved"
     here = lambda r: os.path.join(dest, "files", r)
     home = lambda r: os.path.join(CLAUDE_DIR, r)
-    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1))
+    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1), safe=True)
     was = info.get("placing")
-    if was in info["moved"] and os.path.lexists(here(was)) and os.path.lexists(home(was)):
-        # A move stopped while its old copy was being removed, so one of the two may be
-        # incomplete. Remove one only if the other holds every byte of it.
-        if _within(here(was), home(was)):
-            _drop(here(was))
-        elif _within(home(was), here(was)):
-            _drop(home(was))
+    info["partial"] = True                           # never cleared away by itself from now on
+    try:
+        record()
+        for r in info["moved"]:                      # half copies from an interrupted move
+            _drop(here(r) + PART)
+        if was in info["moved"] and os.path.lexists(here(was)) and os.path.lexists(home(was)):
+            # A move stopped while its old copy was being removed, so one of the two may be
+            # incomplete. Remove one only if the other holds every byte of it.
+            if _within(here(was), home(was)):
+                _drop(here(was))
+            elif _within(home(was), here(was)):
+                _drop(home(was))
+    except OSError as e:
+        return False, f"couldn't restore it ({_reason(e)}). Nothing is lost: its files are in {dest}"
     todo = [r for r in info["moved"] if os.path.lexists(here(r))]
     clash = [r for r in todo if os.path.lexists(home(r))]
     if clash:
-        return False, f"something already exists at ~/.claude/{clash[0]}; nothing moved"
+        return False, (f"something already exists at ~/.claude/{clash[0]}; nothing moved. "
+                       f"Both are kept: the other is in {dest}")
 
     def placing(rel):
         info["placing"] = rel
         record()
-    info["partial"] = True                           # never cleared away by itself from now on
-    record()
     for n, rel in enumerate(todo):
         try:
             _place(here(rel), home(rel), lambda rel=rel: placing(rel))
@@ -1316,13 +1524,16 @@ def _unstash(sid, root, what):
                            "lost: fix that and restore again")
     if any(fs for _d, _s, fs in os.walk(os.path.join(dest, "files"))):
         return False, f"restored, but unlisted files are still in {dest}; they were kept"
-    shutil.rmtree(dest)
+    if not _clear_empty(dest):
+        return False, f"restored, but something is still in {dest}; it was kept"
     return True, "moved back"
 
 
 def move_to_bin(s, live=None):
     """Returns (ok, message)."""
     if s.get("in_archive"):
+        if os.path.exists(os.path.join(BIN, s["id"])):
+            return False, "already in the Bin"
         ok, msg = unarchive_files(s["id"])
         if not ok:
             return False, msg
@@ -1333,10 +1544,41 @@ def move_to_bin(s, live=None):
     return (ok, f"moved to the Bin ({msg}, restorable for {BIN_DAYS} days)") if ok else (ok, msg)
 
 
+MARK = ".switchboard-archive"
+
+
+def archive_missing():
+    """Why the archive can't be used now, or "". An unplugged drive leaves an empty folder
+    behind: sessions put there would be hidden when the drive comes back."""
+    if not os.path.isabs(ARCHIVE):
+        return "\"archive_dir\" must be a full path (beginning with / or ~)"
+    mark = os.path.join(ARCHIVE, MARK)
+    if not os.path.exists(mark):
+        if load_state().get("archive_made") == ARCHIVE and not bin_names(ARCHIVE):
+            return f"{short_dir(ARCHIVE)} isn't there (an unplugged drive?); nothing moved"
+        try:
+            _private_dir(ARCHIVE)
+            atomic_write(mark, "Sessions archived by Switchboard\n")
+        except OSError as e:
+            return f"couldn't use {short_dir(ARCHIVE)} ({_reason(e)}); nothing moved"
+    if load_state().get("archive_made") != ARCHIVE:
+        update_state(lambda st: st.__setitem__("archive_made", ARCHIVE))
+    return ""
+
+
+def bin_names(root):
+    try:
+        return [n for n in os.listdir(root) if UUID.match(n)]
+    except OSError:
+        return []
+
+
 def archive_files(s, live=None):
     """Archive a session AND move its files out of ~/.claude into the archive folder,
     so it no longer shows in Claude's own /resume list. Reversible with unarchive."""
-    _private_dir(ARCHIVE)
+    bad = archive_missing()
+    if bad:
+        return False, bad
     ok, msg = _stash(s, ARCHIVE, live, "archive")
     if ok:
         update_state(lambda st: st["archived"].__contains__(s["id"])
@@ -1360,17 +1602,19 @@ def bin_items():
     except OSError:
         return out
     for n in names:
-        try:
-            with open(os.path.join(BIN, n, "info.json")) as fh:
-                info = json.load(fh)
-        except (OSError, ValueError):
+        if not SESSION_ID.match(n):
             continue
-        if not SESSION_ID.match(n) or not isinstance(info.get("moved"), list):
+        try:
+            info = _load_info(os.path.join(BIN, n))
+        except OSError:
+            continue
+        if info is None:
             continue
         info["id"] = n                                   # trust the folder name only
-        info.setdefault("title", n)
-        info.setdefault("size", 0)
-        info["deleted_at"] = float(info.get("deleted_at") or time.time())
+        num = lambda v, other: float(v) if isinstance(v, (int, float)) else other
+        info["title"] = str(info.get("title") or n)
+        info["size"] = num(info.get("size"), 0)
+        info["deleted_at"] = num(info.get("deleted_at"), 0) or time.time()
         info["days_left"] = max(0, BIN_DAYS - (time.time() - info["deleted_at"]) / 86400)
         out.append(info)
     return sorted(out, key=lambda i: i["deleted_at"], reverse=True)
@@ -1388,7 +1632,17 @@ def delete_forever(sid):
     dest = os.path.join(BIN, sid)
     if not os.path.isdir(dest):
         return False, "not in the Bin"
-    shutil.rmtree(dest)
+    with _store_lock(BIN) as mine:
+        if not mine:
+            return False, BUSY
+        try:
+            shutil.rmtree(dest)
+        except OSError as e:
+            return False, f"couldn't delete all of it ({_reason(e)})"
+    try:
+        os.unlink(summary_path(sid))                 # its summary goes too
+    except OSError:
+        pass
     return True, "deleted for good"
 
 
@@ -1397,8 +1651,7 @@ def purge_old():
     n = 0
     for i in bin_items():
         if i["days_left"] <= 0 and not i.get("partial"):      # a half-restored one is kept
-            delete_forever(i["id"])
-            n += 1
+            n += delete_forever(i["id"])[0]
     return n
 
 
@@ -1416,7 +1669,7 @@ def ago(ts):
 
 
 def short_dir(p):
-    return p.replace(HOME, "~", 1) if p.startswith(HOME) else p
+    return "~" + p[len(HOME):] if p == HOME or p.startswith(HOME + "/") else p
 
 
 def size_h(n):
@@ -1445,22 +1698,45 @@ GROUP_HINTS = dict(CFG["groups"])
 GROUPS = list(GROUP_HINTS)
 
 
-def load_state():
+def _read_state(path):
+    """(the state, "") or (None, "missing" | "bad")"""
     try:
-        with open(STATE_FILE) as fh:
+        with open(path) as fh:
             st = json.load(fh)
+        return (st, "") if isinstance(st, dict) else (None, "bad")
+    except FileNotFoundError:
+        return None, "missing"
     except (OSError, ValueError):
-        st = {}
+        return None, "bad"
+
+
+def load_state():
+    st, why = _read_state(STATE_FILE)
+    if st is None:                                   # unreadable: the last good copy, if any
+        st = _read_state(STATE_FILE + ".bak")[0] if why == "bad" else None
+        st = st or {}
     for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
                      ("dismissed", {}), ("handovers", {}), ("claims", {}), ("lost", {}), ("family", {}),
                      ("alerts", {"needs": True, "finished": True})):
-        st.setdefault(k, empty)
+        if not isinstance(st.get(k), type(empty)):
+            st[k] = empty
     return st
 
 
 def save_state(st):
+    """Keep a copy of the last good one (at most hourly), and never write over a damaged
+    one without putting it aside."""
     os.makedirs(STATE, exist_ok=True)
-    atomic_write(STATE_FILE, json.dumps(st, indent=1))
+    good, why = _read_state(STATE_FILE)
+    bak = STATE_FILE + ".bak"
+    try:
+        if why == "bad":
+            os.replace(STATE_FILE, STATE_FILE + ".bad")
+        elif good and (not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 3600):
+            atomic_write(bak, json.dumps(good, indent=1), 0o600, safe=True)
+    except OSError:
+        pass
+    atomic_write(STATE_FILE, json.dumps(st, indent=1), safe=True)
 
 
 def update_state(fn):
@@ -1482,11 +1758,7 @@ def group_of(sid, st, summary=None):
     if g:
         return g
     if summary is None:
-        try:
-            with open(os.path.join(STATE, "summaries", sid + ".json")) as fh:
-                summary = json.load(fh).get("summary", {})
-        except (OSError, ValueError):
-            summary = {}
+        summary = (_summary_rec(sid) or {}).get("summary", {})
     return summary.get("group") or ""
 
 
@@ -1498,7 +1770,8 @@ FILLER = re.compile(r"^\W*(none|n/?a|nothing|no (specific |further |outstanding 
 
 def real_items(items):
     """Drop the model's filler ("None", "No questions are pending" ...)."""
-    return [x for x in (items or []) if x.strip() and not FILLER.search(x.strip())]
+    return [x for x in (items if isinstance(items, list) else [])
+            if isinstance(x, str) and x.strip() and not FILLER.search(x.strip())]
 
 
 def waiting_items(s, st):
@@ -1527,9 +1800,10 @@ def add_to_todo(title, item):
         try:
             with open(real, encoding="utf-8", errors="surrogateescape", newline="") as fh:
                 raw = fh.read()
-            mode = os.stat(real).st_mode & 0o7777
+                was = os.fstat(fh.fileno())
+            mode = was.st_mode & 0o7777
         except FileNotFoundError:
-            raw, mode = "# To do\n\n", 0o600
+            raw, mode, was = "# To do\n\n", 0o600, None
         except OSError as e:
             return f"not saved: {e}"
         eol = "\r\n" if "\r\n" in raw else "\n"
@@ -1540,10 +1814,12 @@ def add_to_todo(title, item):
         title = " ".join(str(title).split())
         head = f"## {title} (from Switchboard)"
         line = f"- [ ] {item}"
-        if line in text.split("\n"):
-            return "already on your to-do list"
         rows = text.split("\n")
-        if head in rows:
+        if head in rows:                              # the same words from another session are
+            at = rows.index(head) + 1                 # another task
+            end = next((n for n in range(at, len(rows)) if rows[n].startswith("## ")), len(rows))
+            if line in rows[at:end]:
+                return "already on your to-do list"
             rows.insert(rows.index(head) + 1, line)
         else:
             k = next((n for n, r in enumerate(rows) if r.startswith("## ")), len(rows))
@@ -1554,6 +1830,15 @@ def add_to_todo(title, item):
                            newline="") as fh:
                 fh.write(eol.join(rows))
             os.chmod(tmp, mode)
+            try:
+                now = os.stat(real)
+            except FileNotFoundError:
+                now = None
+            same = (now is None) == (was is None) and (
+                now is None or (now.st_mtime_ns, now.st_size) == (was.st_mtime_ns, was.st_size))
+            if not same:                              # an editor saved it in between
+                os.unlink(tmp)
+                return "not saved: the file was edited at the same moment; try again"
             os.replace(tmp, real)
         except BaseException:
             if os.path.exists(tmp):
@@ -1741,14 +2026,19 @@ def set_own_device(device):
     """Change where our own model server runs, and remember it in config.json."""
     global OWN_DEVICE
     from .config import CONFIG_FILE
-    OWN_DEVICE = "cpu" if device == "cpu" else "gpu"
     try:
         with open(CONFIG_FILE) as fh:
             cfg = json.load(fh)
-    except (OSError, ValueError):
+        if not isinstance(cfg, dict):
+            raise ValueError("it isn't a list of settings")
+    except FileNotFoundError:
         cfg = {}
+    except (OSError, ValueError) as e:               # never write over what can't be read
+        return f"your settings file can't be read, so nothing was changed: {e}"
+    OWN_DEVICE = "cpu" if device == "cpu" else "gpu"
     cfg["own_server_device"] = OWN_DEVICE
-    atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2))
+    atomic_write(os.path.realpath(CONFIG_FILE), json.dumps(cfg, indent=2))
+    return ""
 
 
 def own_servers():
@@ -1807,12 +2097,36 @@ def summary_path(sid):
 
 def cached_summary(s):
     """(summary record or None, is it older than the session?)"""
-    try:
-        with open(summary_path(s["id"])) as fh:
-            rec = json.load(fh)
-    except (OSError, ValueError):
+    rec = _summary_rec(s["id"])
+    if rec is None:
         return None, True
-    return rec, rec.get("size") != s["size"]
+    # copies of other tools' chats can change without changing size
+    return rec, rec.get("size") != s["size"] or bool(s.get("agent")) and rec.get("mtime") != s["mtime"]
+
+
+def clean_summary(d):
+    """A model's answer with every part the shape it should be, or None."""
+    if not isinstance(d, dict):
+        return None
+    out = {}
+    for k, v in d.items():
+        kind = SUMMARY_SCHEMA["properties"].get(k, {}).get("type")
+        if kind == "array":
+            v = [v] if isinstance(v, str) else v if isinstance(v, list) else []
+            out[k] = [_whole(x) for x in v if isinstance(x, str)]
+        elif isinstance(v, str):
+            out[k] = _whole(v)
+    return out or None
+
+
+def _summary_rec(sid):
+    try:
+        with open(summary_path(sid)) as fh:
+            rec = json.load(fh)
+        summary = clean_summary(rec["summary"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return dict(rec, summary=summary) if summary is not None else None
 
 
 def needs_summary(s):
@@ -1852,7 +2166,9 @@ def summarise(s, timeout=600):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             out = json.load(r)
-        summary = json.loads(out["choices"][0]["message"]["content"])
+        summary = clean_summary(json.loads(out["choices"][0]["message"]["content"]))
+        if summary is None:
+            raise ValueError("not a summary")
     except Exception as e:
         return False, f"the local model didn't answer properly ({str(e)[:80]})"
     if url == OWN_URL:
@@ -1939,7 +2255,10 @@ def make_digest(sessions, hours=24, timeout=600):
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            d = json.loads(json.load(r)["choices"][0]["message"]["content"])
+            d = _whole(json.loads(json.load(r)["choices"][0]["message"]["content"]))
+        if not isinstance(d, dict):
+            raise ValueError("not a digest")
+        d["headline"] = str(d.get("headline") or "")
     except Exception as e:
         return False, f"the local model didn't answer properly ({str(e)[:80]})"
     for k in ("done", "waiting_on_you", "suggestions"):
@@ -1993,13 +2312,11 @@ def entries(lines, known=None):
     for raw in lines:
         if b'"user"' not in raw and b'"assistant"' not in raw:
             continue
-        try:
-            e = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
+        e = record(raw)
+        if e is None:
             continue
         ts = e.get("timestamp", "")
+        ts = ts if isinstance(ts, str) else ""
         c = e["message"].get("content") if isinstance(e.get("message"), dict) else None
         if e.get("type") == "user":
             txt = _prompt_text(e)
@@ -2113,7 +2430,7 @@ def pause_plan(sessions=None):
 
 def arm_reopen(plan):
     os.makedirs(STATE, exist_ok=True)
-    rec = {"created": time.time(), "boot": boot_time(),
+    rec = {"created": time.time(), "boot": boot_id(),
            "sessions": [{"id": p["id"], "title": p["title"], "cwd": p["cwd"]} for p in plan]}
     atomic_write(REOPEN_FLAG, json.dumps(rec, indent=1))
     os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
@@ -2172,15 +2489,22 @@ def close_session(p):
 
 
 def can_reboot():
-    r = subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
-                        "org.freedesktop.login1.Manager", "CanReboot"],
-                       capture_output=True, text=True).stdout
+    if CFG.get("demo"):
+        return "no"                                  # the demo never restarts a real computer
+    try:
+        r = subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                            "org.freedesktop.login1.Manager", "CanReboot"],
+                           capture_output=True, text=True).stdout
+    except OSError:
+        return "unknown"
     return r.split('"')[1] if '"' in r else "unknown"
 
 
 def do_reboot():
     """Reboot now if allowed without a password; otherwise ask the desktop to show
     its own restart dialog (needed when someone else is logged in, e.g. over SSH)."""
+    if CFG.get("demo"):
+        return "This is the demo: nothing was restarted."
     if can_reboot() == "yes":
         subprocess.Popen(["systemctl", "reboot"])
         return "rebooting"
@@ -2200,7 +2524,7 @@ def autoreopen(dry=False, wait_secs=180):
             rec = json.load(fh)
     except (OSError, ValueError):
         return "nothing to reopen"
-    if rec.get("boot") == boot_time() and not dry:
+    if this_boot(rec.get("boot")) and not dry:
         return "same boot as the pause (no reboot happened); left the note in place"
     want = [x for x in rec["sessions"] if x["id"] not in live_sessions()]
     # External drives can mount a little after login: give them time.
@@ -2220,6 +2544,10 @@ def autoreopen(dry=False, wait_secs=180):
         report.append(f"{'✓' if ok else '✗'} {s['title'][:50]} — {msg}")
         time.sleep(1.0)
     if not dry:
+        left = [x for x, r in zip([x for x in want], report) if r.startswith("✗") and x["id"] in by_id]
+        if left:                                      # keep the rest, so the banner can offer them
+            atomic_write(PREV_SET, json.dumps({"saved_at": rec.get("created", time.time()), "boot": rec.get("boot"),
+                                               "sessions": left}, indent=1), safe=True)
         disarm_reopen()
         failed = [r for r in report if r.startswith("✗")]
         subprocess.run(["notify-send", "-i", ICON, "Switchboard",

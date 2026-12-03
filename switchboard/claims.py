@@ -60,7 +60,8 @@ def forget(cid):
 
 
 def my_word(cid):
-    core.update_state(lambda st: st["claims"][cid].update(state="my_word")
+    core.update_state(lambda st: st["claims"][cid].update(
+                      state="my_word", text=redact(st["claims"][cid].get("text", "")))
                       if cid in st.get("claims", {}) else None)
 
 
@@ -144,7 +145,7 @@ def deliver(live, type_into):
             def done(st):
                 for cid, _c in batch:
                     if st.get("claims", {}).get(cid, {}).get("state") == "sending":
-                        st["claims"][cid].update(state="asked")
+                        st["claims"][cid].update(state="asked", text=redact(st["claims"][cid].get("text", "")))
             core.update_state(done)
         else:
             def back(st):
@@ -182,7 +183,7 @@ def collect():
         v = verdict(cid, c["how"])
         if v:
             core.update_state(lambda st, cid=cid, v=v: st["claims"][cid].update(
-                state=v[0], evidence=v[1], answered=time.time(),
+                state=v[0], evidence=redact(v[1]), answered=time.time(),
                 text=redact(st["claims"][cid].get("text", "")))      # it has been delivered
                 if cid in st.get("claims", {}) else None)
             new.append((cid, c, *v))
@@ -250,7 +251,7 @@ def collect_second():
         def put(st, cid=cid, two=two, v=v):
             cl = st["claims"].get(cid)
             if cl and (cl.get("second") or {}).get("id") == two["id"]:
-                cl["second"].update(state=v[0], evidence=v[1])
+                cl["second"].update(state=v[0], evidence=redact(v[1]))
                 if v[0] == "not_done":
                     cl["state"] = "not_done"
         core.update_state(put)

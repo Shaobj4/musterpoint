@@ -70,7 +70,7 @@ def _mixes_direction(text):
 def _claude(line, cwd):
     """Options for a new session from one `claude ...` command, or None if any part of it
     isn't something Switchboard can start itself."""
-    o = {"cwd": cwd, "remote": True}
+    o = {"cwd": cwd, "remote": core.remote_default()}
     m = re.match(r"^cd\s+(\"[^\"$`\\]+\"|'[^']+'|[^\s;&|\"'$`\\]+)\s*&&\s*(.*)$", line)
     if m:
         d = os.path.expanduser(m[1].strip("\"'"))
@@ -186,7 +186,7 @@ def options(s, step):
         if o.get("permission") not in (None, "") + PERMITTED:
             o["permission"] = ""
     else:
-        o = dict(handover.settings_of(s["path"]), cwd=step["cwd"], remote=True, message=step["show"])
+        o = dict(handover.settings_of(s["path"]), cwd=step["cwd"], remote=core.remote_default(), message=step["show"])
     o.setdefault("name", handover.part_name(s["title"]))
     return o
 

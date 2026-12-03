@@ -221,7 +221,7 @@ def check_result(path):
 def start_check(s, path, start_session=None):
     """Open a fresh session that compares the handover with the conversation."""
     return (start_session or core.start_session)(
-        {"cwd": s.get("cwd") or core.HOME, "name": "Handover check", "remote": True,
+        {"cwd": s.get("cwd") or core.HOME, "name": "Handover check", "remote": core.remote_default(),
          "model": settings_of(s["path"])["model"], "message": check_text(s, path)})
 
 
@@ -251,7 +251,7 @@ def go_on(s, path, extra="", start_session=None, mine=False):
         s = next((x for x in core.all_sessions() if x["id"] == s["id"]), None)
         if s is None:
             return False, "the earlier conversation's file couldn't be found"
-    o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=True,
+    o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=core.remote_default(),
              name=part_name(s["title"]))
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
                     f"earlier conversation is in {s['path']}: search it whenever a detail is "

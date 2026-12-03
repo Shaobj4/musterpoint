@@ -188,18 +188,20 @@ class Chat(Gtk.Box):
 
         def work():
             try:
-                size = os.path.getsize(path)
+                st = os.stat(path)
+                size, seen = st.st_size, (st.st_size, st.st_mtime_ns)
                 ent, pos = core.transcript_part(path, max(0, size - FIRST), known)
                 page = build_html(s, ent[-KEEP:], *cols)
             except Exception as e:
+                seen = None
                 page, pos = "<body>Couldn't read this session: " + \
                     GLib.markup_escape_text(str(e)) + "</body>", None
-            GLib.idle_add(lambda: (self.loaded(gen, page, pos), False)[1])
+            GLib.idle_add(lambda: (self.loaded(gen, page, pos, seen), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def loaded(self, gen, page, pos):
+    def loaded(self, gen, page, pos, seen=None):
         if gen == self.gen:
-            self.pos = pos
+            self.pos, self.seen = pos, seen
             self.web.load_html(page, "about:blank")
 
     def poll(self):
@@ -221,8 +223,9 @@ class Chat(Gtk.Box):
         if self.pos is None or self.busy:
             return
         s = next((x for x in self.win.sessions if x["id"] == self.s["id"]), self.s)
-        size = os.path.getsize(s["path"])
-        if size < self.pos or (agents.agent_of(s) != "claude" and size != self.pos):
+        st = os.stat(s["path"])
+        size, other = st.st_size, agents.agent_of(s) != "claude"
+        if size < self.pos or (other and (size, st.st_mtime_ns) != self.seen):
             self.open(s)                              # rewritten: show it afresh
             return
         if size == self.pos:

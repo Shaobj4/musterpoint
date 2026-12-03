@@ -64,6 +64,7 @@ class PhoneSetup(Gtk.Dialog):
     def on_switch(self, _sw, on):
         if on and not phone.settings().get("hash"):
             self.note.set_text("Save a passcode first.")
+            GLib.idle_add(lambda: (_sw.set_active(False), False)[1])
             return True                               # the switch stays off
         phone.switch(on)
         phone.start_at_login(on)

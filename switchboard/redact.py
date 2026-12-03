@@ -18,22 +18,26 @@ KEYS = re.compile("|".join([
 BEARER = re.compile(r"(?i)(\bbearer[ \t]+)[A-Za-z0-9._~+/=-]{12,}")
 IN_URL = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,20}://[^/\s:@]{0,100}:)[^@\s/]{2,200}(?=@)")
 WORDS = (r"(?:password|passwd|passphrase|pwd|secret|api[ _-]?key|access[ _-]?key|secret[ _-]?key"
-         r"|(?:[_-]|access |auth |api )token)")
+         r"|(?:[_-]|access |auth |api |\b)token|[_-]pass(?=[\"'\\ \t]*[:=]))")
 OPTION = re.compile(r"(?i)(--(?:[a-z]{1,20}-)?(?:password|passwd|token|secret|api-key)(?:[ \t]+|=))"
                     r"(?!-)(\"[^\"\n]{1,300}\"|'[^'\n]{1,300}'|\S{1,300})")
-JOIN = r"[A-Za-z0-9_]{0,20}[\"']?[ \t]{0,4}(?:is[ \t]{0,2}:?|[:=]+)[ \t]{0,4}"
-QUOTED = re.compile(r"(?i)(" + WORDS + JOIN + r")(\"[^\"\n]{4,300}\"|'[^'\n]{4,300}'|`[^`\n]{4,300}`)")
+JOIN = r"[A-Za-z0-9_]{0,20}(?:\\{0,3}[\"'])?[ \t]{0,4}(?:is[ \t]{0,2}:?|[:=]+)[ \t]{0,4}"
+QUOTED = re.compile(r"(?i)(" + WORDS + JOIN + r")"
+                    r"(\\{1,3}\"[^\"\n]{4,8000}\"|\"[^\"\n]{4,8000}\"|'[^'\n]{4,8000}'|`[^`\n]{4,8000}`)")
 # Without quotes the value must look like a secret (6 or more characters with a digit or
 # symbol), so "the password is wrong" stays readable.
 PLAIN = re.compile(r"(?i)(" + WORDS + JOIN + r")(?=[^\s\"'`]{0,300}[0-9!@#$%^&*_+=~?])"
-                   r"[^\s\"'`]{6,300}")
+                   r"[^\s\"'`]{6,}")
+BASIC = re.compile(r"(?i)(\bauthorization(?:\\{0,3}[\"'])?[ \t]{0,4}[:=][ \t]{0,4}(?:\\{0,3}[\"'])?basic[ \t]{1,4})"
+                   r"[A-Za-z0-9+/=_-]{6,}")
+CURL = re.compile(r"(\bcurl\b[^\n]{0,300}?[ \t](?:-u|--user)[ \t=]{1,4}[\"']?[^\s:\"']{1,60}:)[^\s\"']{2,}")
 
 
 def redact(text):
     if not text:
         return text
     text = KEYS.sub(HIDDEN, text)
-    for rx in (BEARER, IN_URL, OPTION, QUOTED, PLAIN):
+    for rx in (BEARER, BASIC, CURL, IN_URL, OPTION, QUOTED, PLAIN):
         text = rx.sub(lambda m: m[1] + HIDDEN, text)
     return text
 

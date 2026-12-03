@@ -46,8 +46,11 @@ MIN_BUSY_FOR_ALERT = 30
 
 
 def active_window_title():
-    r = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True,
-                       text=True).stdout.split()
+    try:
+        r = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True,
+                           text=True).stdout.split()
+    except OSError:
+        return ""
     if not r:
         return ""
     try:
@@ -77,9 +80,17 @@ def notify(title, body, s, lv, urgent=False):
             cmd += ["-u", "critical"]
         # Notification daemons may render markup, and conversation text ends up here.
         esc = lambda t: html.escape(str(t), quote=False)
-        out = subprocess.run(cmd + ["--", esc(title), esc(body)], capture_output=True,
-                             text=True).stdout
-        if out.strip() == "show":
+        try:
+            r = subprocess.run(cmd + ["--", esc(title), esc(body)], capture_output=True, text=True)
+            if r.returncode:                          # older ones know no buttons: without one
+                r = subprocess.run([x for x in cmd if x not in ("-A", "show=Show")]
+                                   + ["--", esc(title), esc(body)], capture_output=True, text=True)
+            if r.returncode:
+                print(time.strftime("%H:%M:%S"), "alert not shown:", r.stderr.strip()[:200], flush=True)
+        except OSError as e:
+            print(time.strftime("%H:%M:%S"), "alert not shown:", e, flush=True)
+            return
+        if r.stdout.strip() == "show":
             live = live_sessions().get(s["id"]) if s.get("id") else None
             if live:
                 focus_session(s, live)
@@ -189,13 +200,14 @@ class Watcher:
             self.digesting = False
 
     def step(self):
-        live = {k: v for k, v in live_sessions().items() if v["kind"] == "interactive"}
+        live = {k: v for k, v in live_sessions().items() if k and v["kind"] == "interactive"}
         note_lost(getattr(self, "prev_live", {}), live)     # a crash, seen with no window open
         self.prev_live = live
         st = load_state()
         now = time.time()
-        if set(live) - set(self.by_id):
-            self.refresh_sessions(force=True)
+        if set(live) - set(self.by_id) and now - self.sessions_at > 20:
+            self.refresh_sessions(force=True)       # one with no messages yet isn't listed: don't
+                                                    # read everything again every 2 seconds
         for sid, lv in live.items():
             new, old = lv["status"], self.prev.get(sid)
             s = self.by_id.get(sid, {"id": sid, "title": lv["name"]})
@@ -245,8 +257,12 @@ class Watcher:
             try:
                 self.step()
                 if n % 30 == 0:                     # every 60 s: keep search fresh
-                    from . import search
-                    search.update(self.sessions)
+                    try:
+                        from . import search
+                        if self.sessions:
+                            search.update(self.sessions)
+                    except Exception as e:           # alerts and the digest go on
+                        print(time.strftime("%H:%M:%S"), "search index failed:", e, flush=True)
                 if n % 150 == 0 and time.localtime().tm_hour >= 6 and \
                         not os.path.exists(digest_path()) and not self.digesting \
                         and not gpu_busy():
