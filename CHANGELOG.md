@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0
+
+- **Codex and OpenCode** beside Claude: one list, a switch, search, reading, summaries, opening
+  and starting. Their chats are only read; what works only with Claude refuses them.
+- **Chat view**: an open session as a live, readable chat with a reply box. **Show in the Claude
+  app** for phone-connected sessions.
+- **Family tree**: part 2s and forks are linked as they happen; older links are suggested and
+  you say yes or no.
+- **Handovers**: more headings, a fresh session can check each one against the whole
+  conversation, and part 2 can start from a handover file you already have.
+- **Three layouts** (Appearance), a tidier menu, and a Bin icon that shows full or empty.
+- **30 more themes** (51 in all), including paper-like ones; faint colours are made readable.
+- "Spacious" is now "Detailed": a third line says what is waiting on you, or left to do.
+- A folder move that fails half-way puts everything back.
+
 ## 0.6.1
 
 - Needs you: "Answered and being checked" is at the top; a line says where each item went and

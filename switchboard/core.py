@@ -933,13 +933,25 @@ def rehome(s, new_cwd, live=None):
         moves.append((side, os.path.join(new_dir, os.path.basename(side))))
     if any(os.path.lexists(dst) for _src, dst in moves):
         return False, "a session with that id is already in the new folder; nothing moved"
-    os.makedirs(new_dir, exist_ok=True)
-    for src, dst in moves:
-        shutil.move(src, dst)
-    homes = load_homes()
-    homes[s["id"]] = new_cwd
-    os.makedirs(STATE, exist_ok=True)
-    atomic_write(HOMES, json.dumps(homes, indent=1))
+    done = []
+    try:
+        os.makedirs(new_dir, exist_ok=True)
+        for src, dst in moves:
+            _place(src, dst, lambda: None)
+            done.append((src, dst))
+        homes = load_homes()
+        homes[s["id"]] = new_cwd
+        os.makedirs(STATE, exist_ok=True)
+        atomic_write(HOMES, json.dumps(homes, indent=1))
+    except OSError as e:
+        stuck = []
+        for src, dst in reversed(done):              # put everything back where it was
+            try:
+                _place(dst, src, lambda: None)
+            except OSError:
+                stuck.append(dst)
+        return False, f"couldn't move it ({_reason(e)}); " + (
+            "everything was put back" if not stuck else "still in the new place: " + stuck[0])
     return True, f"now belongs to {short_dir(new_cwd)}"
 
 

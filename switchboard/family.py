@@ -12,7 +12,11 @@ import time
 from . import core
 
 SCAN = os.path.join(core.STATE, "family-scan.json")
-NAME = re.compile(r"[\w./~+-]*(?:HANDOVER|HANDOFF|TAKEOVER|PRIMER|NEXT-SESSION)[\w.+-]*\.md", re.I)
+WORD = re.compile(r"HANDOVER|HANDOFF|TAKEOVER|PRIMER|NEXT-SESSION", re.I)
+# Bounded both ways, and only tried where WORD is present: long unbroken lines stay quick.
+NAME = re.compile(r"(?<![\w./~+-])[\w./~+-]{0,220}?(?:HANDOVER|HANDOFF|TAKEOVER|PRIMER|NEXT-SESSION)"
+                  r"[\w.+-]{0,120}?\.md(?![\w])", re.I)
+LINE = 400_000                    # longer lines are pasted files or pictures, not handovers
 GENERIC = {"handover.md", "handoff.md", "primer.md", "next-session.md", "takeover.md"}
 HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "Continues"}
 
@@ -154,15 +158,20 @@ def _scan_one(path):
     """When it began and ended, handover files its first words name, and ones it wrote."""
     out = {"start": "", "end": "", "first": [], "wrote": []}
     n = 0
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for l in fh:
-            if '"timestamp"' in l:
-                m = re.search(r'"timestamp":\s*"([^"]{19,30})"', l)
-                if m:
-                    out["start"] = out["start"] or m[1]
-                    out["end"] = m[1]
-            if (n >= 3 or '"user"' not in l) and not ('"tool_use"' in l and NAME.search(l)):
+    with open(path, "rb") as fh:
+        for raw in fh:
+            if len(raw) > LINE:
                 continue
+            early = n < 3 and b'"user"' in raw
+            if not early and not (b'"tool_use"' in raw and WORD.search(raw.decode("utf-8", "replace"))):
+                if not out["start"]:
+                    m = re.search(rb'"timestamp":\s*"([^"]{19,30})"', raw)
+                    out["start"] = m[1].decode() if m else ""
+                continue
+            l = raw.decode("utf-8", "replace")
+            if not out["start"]:
+                m = re.search(r'"timestamp":\s*"([^"]{19,30})"', l)
+                out["start"] = m[1] if m else ""
             try:
                 d = json.loads(l)
             except ValueError:
@@ -171,7 +180,7 @@ def _scan_one(path):
                 t = core._prompt_text(d)
                 if t:
                     n += 1
-                    out["first"] += NAME.findall(t)[:5]
+                    out["first"] += NAME.findall(t[:20_000])[:5]
             elif d.get("type") == "assistant":
                 for b in (d.get("message") or {}).get("content") or []:
                     if not isinstance(b, dict) or b.get("type") != "tool_use":
@@ -183,8 +192,10 @@ def _scan_one(path):
                             out["wrote"].append(m[0])
                     elif b.get("name") == "Bash":
                         c = str(i.get("command") or "")
+                        if not WORD.search(c):
+                            continue
                         out["wrote"] += [m[1] for m in re.finditer(
-                            r"(?:>\s*|tee\s+|open\(\s*[\"'])(" + NAME.pattern + ")", c, re.I)]
+                            r"(?:>\s{0,4}|tee\s{1,4}|open\(\s{0,4}[\"'])(" + NAME.pattern + ")", c[:60_000], re.I)]
     out["first"], out["wrote"] = sorted(set(out["first"])), sorted(set(out["wrote"]))[:60]
     return out
 
@@ -203,7 +214,8 @@ def suggest(sessions, progress=None):
         c = cache.get(s["id"])
         if not c or c.get("size") != s["size"]:
             try:
-                c = dict(_scan_one(s["path"]), size=s["size"])
+                c = dict(_scan_one(s["path"]), size=s["size"], end=time.strftime(
+                    "%Y-%m-%dT%H:%M:%S", time.gmtime(s["mtime"])))
             except OSError:
                 continue
         info[s["id"]] = c

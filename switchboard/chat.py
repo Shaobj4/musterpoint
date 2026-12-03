@@ -130,6 +130,9 @@ class Chat(Gtk.Box):
     def poll(self):
         try:
             if self.s and self.get_mapped():
+                self.beat = getattr(self, "beat", 0) + 1
+                if self.beat % 10 == 0 and agents.agent_of(self.s) != "claude":
+                    threading.Thread(target=agents.sync, daemon=True).start()
                 self.show_state()
                 self.more()
         except Exception as e:                        # keep polling whatever happens

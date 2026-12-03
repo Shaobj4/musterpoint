@@ -1766,13 +1766,14 @@ class Sessions(Gtk.Window):
             return ""
         wait = waiting_items(s, self._detail_state())
         if wait:
-            return (f'<span foreground="{AMBER}">Waiting on you:</span> {_esc(wait[0][:110])}'
+            # bold, not coloured: it must also be readable on the selected row
+            return (f'<b>Waiting on you:</b> {_esc(wait[0][:110])}'
                     + (f" (+{len(wait) - 1})" if len(wait) > 1 else ""))
         left = real_items(rec["summary"].get("outstanding"))
         if left:
             return f"Left to do: {_esc(left[0][:110])}" + (
                 f" (+{len(left) - 1})" if len(left) > 1 else "")
-        return f'<span foreground="{GREEN}">Nothing left to do</span>'
+        return "<span alpha='70%'>Nothing left to do</span>"
 
     def _detail_state(self):
         """state.json, read at most once a second (one row after another needs it)."""
@@ -1903,12 +1904,15 @@ class Sessions(Gtk.Window):
             except OSError:
                 return False
             return st.st_size != s["size"]
-        if getattr(self, "_growing", False) or not any(changed(s) for s in self.sessions):
+        others = any(os.path.exists(p) for p in (os.path.join(agents.CODEX, "sessions"),
+                                                 agents.OPENCODE_DB))
+        if getattr(self, "_growing", False) or not (
+                others or any(changed(s) for s in self.sessions)):
             return
         self._growing = True
 
         def work():
-            try:
+            try:                                      # also reads the other tools' chats again
                 new = {s["id"]: s for s in all_sessions()}
             finally:
                 self._growing = False
@@ -1916,6 +1920,9 @@ class Sessions(Gtk.Window):
         threading.Thread(target=work, daemon=True).start()
 
     def grown(self, new):
+        if any(n.get("agent") and i not in self.by_id for i, n in new.items()):
+            self.reload()                             # a new Codex or OpenCode chat
+            return
         for row in self.store:
             s, n = self.by_id.get(row[C_ID]), new.get(row[C_ID])
             if not s or not n or (s["size"], s["mtime"], s["title"]) == (

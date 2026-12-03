@@ -35,6 +35,9 @@ on the shoulder when a session needs you.
   has it write everything down and opens part 2 with the same settings.
 - **Next message** suggestions you edit and send, and **one message to many** sessions.
 - **Voice input** (optional): offline speech-to-text with whisper.cpp.
+- **Codex and OpenCode too**: their sessions in the same list, search and reader.
+- **Chat view**: follow and answer an open session inside the window.
+- **Family tree**: see which sessions continue older ones.
 - **Phone page** (off by default): see your sessions and open them from your phone, over your
   own Tailscale network, with a passcode. It can't type into or delete anything.
 - **Safe to retire?**: files, git state and open questions of an old session at a glance.
