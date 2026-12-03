@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
-from . import (agents, claims, context, family, handover, mic, nextmsg, retire,   # noqa: E402
+from . import (activity, agents, claims, context, family, handover, mic, nextmsg, retire,   # noqa: E402
                todo)
 from .badges import badge                      # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
@@ -703,6 +703,8 @@ class Sessions(Gtk.Window):
         box.pack_start(left, False, False, 0)
         self.view_key = self._start_view or self.ui.get("view", "all")
         self.pages = Gtk.Stack()          # instant switch between pages
+        self.pages.connect("notify::visible-child", lambda *_: getattr(self, "chat", None)
+                           and self.chat.make_room())
         self.pages.add_named(self.build_list(), "list")
         self.pages.add_named(self.build_needs(), "needs")
         self.pages.add_named(self.build_today(), "today")
@@ -1609,7 +1611,7 @@ class Sessions(Gtk.Window):
 
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         self.d_fields = {}
-        for r, key in enumerate(("Folder", "Last active", "Size", "Context", "Session ID")):
+        for r, key in enumerate(("Now", "Folder", "Last active", "Size", "Context", "Session ID")):
             k = Gtk.Label(label=key.upper(), xalign=1)
             k.get_style_context().add_class("sb-key")
             v = Gtk.Label(xalign=0, selectable=True)
@@ -1945,6 +1947,9 @@ class Sessions(Gtk.Window):
             if self.view_key == "needs" and not self.typing_answer():
                 self.render_needs()
         self._full = full
+        one = self.selected_ids()                    # the details panel's live line
+        if len(one) == 1 and one[0] in live and one[0] in self.by_id:
+            self.d_fields["Now"].set_text(activity.line(self.by_id[one[0]], live[one[0]]) or "—")
         # a fork, a part 2 or a session started elsewhere: read the list again
         new = [k for k, v in live.items() if k and v["kind"] == "interactive"
                and (k not in self.by_id or not os.path.exists(self.by_id[k]["path"]))]
@@ -2256,6 +2261,7 @@ class Sessions(Gtk.Window):
                                     False, False, 0)
             self.d_pills.reorder_child(self.d_pills.get_children()[-1], 0)
         self.d_pills.show_all()
+        self.d_fields["Now"].set_text(activity.line(s, lv) or ("—" if lv else "closed"))
         self.d_fields["Folder"].set_text(short_dir(s["cwd"]))
         self.d_fields["Last active"].set_text(
             f"{ago(s['mtime'])}  ·  {time.strftime('%a %d %b %Y, %H:%M', time.localtime(s['mtime']))}")
@@ -2496,11 +2502,13 @@ class Sessions(Gtk.Window):
                     sel.select_iter(row.iter)
         self.chat.open(s)
         self.pages.set_visible_child_name("chat")
+        self.chat.make_room()
         self.chat.text.grab_focus()
 
     def hide_chat(self):
         k = self.view_key
         self.pages.set_visible_child_name(k if k in self.PAGES else "list")
+        self.chat.make_room()
 
     def show_open(self, sid):
         """What clicking an already open session does (see Settings)."""

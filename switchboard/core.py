@@ -369,7 +369,8 @@ def live_sessions():
             "status": d.get("status", ""), "remote": bool(d.get("bridgeSessionId")),
             "waitingFor": d.get("waitingFor") or "",
             "tmux": d.get("tmux", ""), "kind": d.get("kind", ""),
-            "bridge": d.get("bridgeSessionId") or ""}
+            "bridge": d.get("bridgeSessionId") or "",
+            "since": d.get("statusUpdatedAt") if isinstance(d.get("statusUpdatedAt"), (int, float)) else 0}
     from . import agents
     out.update(agents.live())
     return out

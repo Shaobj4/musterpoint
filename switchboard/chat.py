@@ -14,7 +14,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, Gdk, GLib, WebKit2      # noqa: E402
 
-from . import agents, core, handover, mic              # noqa: E402
+from . import activity, agents, core, handover, mic    # noqa: E402
 from .reader import Reader, build_html, render, _hex   # noqa: E402
 
 FIRST = 3 * 1024 * 1024           # how much of a long conversation to show at first
@@ -40,6 +40,10 @@ class Chat(Gtk.Box):
                                 lambda: win.show_in_app(self.s["id"]))
         bar.pack_end(self.app_btn, False, False, 0)
         bar.pack_end(self.view_button(), False, False, 0)
+        self.files_btn = Gtk.ToggleButton(label="Files")
+        self.files_btn.set_tooltip_text("What this session made, with a preview")
+        self.files_btn.connect("toggled", lambda *_: self.on_files())
+        bar.pack_end(self.files_btn, False, False, 0)
         self.pack_start(bar, False, False, 0)
         st = WebKit2.Settings()
         st.set_enable_javascript(True)                # for this program only:
@@ -55,7 +59,14 @@ class Chat(Gtk.Box):
         self.web.connect("load-changed", lambda _w, e: e == WebKit2.LoadEvent.FINISHED
                          and (self.apply_steps(),
                               self.js("window.scrollTo(0, document.body.scrollHeight)")))
-        self.pack_start(self.web, True, True, 0)
+        self.split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.split.pack1(self.web, True, False)
+        self.panel = None                             # made the first time it is asked for
+        self.pack_start(self.split, True, True, 0)
+        self.now = Gtk.Label(xalign=0, margin_start=12, margin_end=12, ellipsize=3)
+        self.now.get_style_context().add_class("sb-dim")
+        self.now.set_no_show_all(True)               # takes a line only while it has something to say
+        self.pack_start(self.now, False, False, 2)
         self.note = Gtk.Label(xalign=0, margin_start=12, margin_end=12)
         self.note.set_line_wrap(True)
         self.pack_start(self.note, False, False, 2)
@@ -148,8 +159,12 @@ class Chat(Gtk.Box):
         self.gen += 1
         gen = self.gen
         self.pos, self.known = None, set()
+        self.doing = None
         self.title.set_markup(f"<b>{GLib.markup_escape_text(s['title'][:80])}</b>")
+        self.title.set_tooltip_text(s["title"])
         self.note.set_text("")
+        if self.files_btn.get_active():
+            self.panel.load(s)
         self.show_state()
         ctx = self.win.get_style_context()
         okb, bg = ctx.lookup_color("theme_base_color")
@@ -179,6 +194,8 @@ class Chat(Gtk.Box):
     def poll(self):
         try:
             if self.s and self.get_mapped():
+                if self.files_btn.get_active() and getattr(self, "beat", 0) % 5 == 0:
+                    self.panel.load(self.s)
                 self.beat = getattr(self, "beat", 0) + 1
                 if self.beat % 10 == 0 and agents.agent_of(self.s) != "claude":
                     threading.Thread(target=agents.sync, daemon=True).start()
@@ -241,6 +258,38 @@ class Chat(Gtk.Box):
                 f"while(l.children.length>{KEEP * 2})l.removeChild(l.firstChild);"
                 "if(low)window.scrollTo(0,b.scrollHeight)})()")
 
+    def show_doing(self, lv):
+        """Above the reply box: the step it is on, for how long, and where."""
+        if agents.agent_of(self.s) == "claude":
+            text = activity.line(self.s, lv)
+        else:
+            c = activity.current(self.s) if lv else {"cwd": ""}
+            text = "in " + core.short_dir(c["cwd"]) if c["cwd"] else ""
+        if text != self.doing:
+            self.doing = text
+            self.now.set_text(("◐ " if lv and lv.get("status") in core.WORKING else "") + text[:300])
+            self.now.set_tooltip_text(text or None)
+            self.now.set_visible(bool(text))
+
+    def make_room(self):
+        """While Files shows, the details panel steps aside."""
+        show = self.win.show_side.get_active()
+        here = self.win.pages.get_visible_child_name() == "chat"
+        self.win.side.set_visible(show and not (here and self.files_btn.get_active()))
+
+    def on_files(self):
+        on = self.files_btn.get_active()
+        if on and self.panel is None:
+            from .filepanel import FilePanel
+            self.panel = FilePanel(self.win)
+            self.split.pack2(self.panel, False, False)
+            self.panel.show_all()
+        if self.panel is not None:
+            self.panel.set_visible(on)
+        self.make_room()
+        if on and self.s:
+            self.panel.load(self.s)
+
     def show_state(self):
         lv = self.win.live.get(self.s["id"])
         claude = agents.agent_of(self.s) == "claude"
@@ -248,6 +297,7 @@ class Chat(Gtk.Box):
             "busy": "◐ working", "shell": "◐ working", "idle": "● ready",
             "waiting": "⏳ needs you"}.get(lv["status"], "open")
         self.state.set_text(word)
+        self.show_doing(lv)
         can = bool(lv) and claude
         self.row.set_sensitive(can)
         self.app_btn.set_sensitive(bool(core.claude_link(lv)))
