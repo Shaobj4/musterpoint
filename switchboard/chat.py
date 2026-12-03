@@ -1,0 +1,223 @@
+"""An open session as a readable chat inside the window, updating as it works, with a
+box to reply. The terminal it really runs in is one click away.
+
+The page's own scripts are off (conversations can hold text from web pages); only this
+program adds new messages and scrolls.
+"""
+
+import json
+import os
+import threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gtk, Gdk, GLib, WebKit2      # noqa: E402
+
+from . import agents, core, handover, mic              # noqa: E402
+from .reader import Reader, build_html, render, _hex   # noqa: E402
+
+FIRST = 3 * 1024 * 1024           # how much of a long conversation to show at first
+KEEP = 400
+
+
+class Chat(Gtk.Box):
+
+    def __init__(self, win, on_back, on_terminal):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win, self.s, self.gen, self.busy = win, None, 0, False
+        bar = Gtk.Box(spacing=8, margin=8)
+        bar.pack_start(win._btn("Back", "go-previous-symbolic", "Back to the list   Esc", on_back),
+                       False, False, 0)
+        self.title = Gtk.Label(xalign=0, ellipsize=3)
+        bar.pack_start(self.title, True, True, 4)
+        self.state = Gtk.Label()
+        bar.pack_start(self.state, False, False, 4)
+        bar.pack_end(win._btn("Show terminal", "utilities-terminal-symbolic", "The window it really "
+                              "runs in", lambda: on_terminal(self.s["id"])), False, False, 0)
+        self.pack_start(bar, False, False, 0)
+        st = WebKit2.Settings()
+        st.set_enable_javascript(True)                # for this program only:
+        st.set_enable_javascript_markup(False)        # nothing in the page itself may run
+        for name in ("set_enable_webgl", "set_enable_media", "set_enable_hyperlink_auditing",
+                     "set_enable_dns_prefetching", "set_enable_webaudio",
+                     "set_enable_html5_database", "set_enable_html5_local_storage"):
+            if hasattr(st, name):
+                getattr(st, name)(False)
+        st.set_auto_load_images(False)
+        self.web = WebKit2.WebView(settings=st)
+        self.web.connect("decide-policy", lambda w, d, k: Reader.on_policy(self, w, d, k))
+        self.web.connect("load-changed", lambda _w, e: e == WebKit2.LoadEvent.FINISHED
+                         and self.js("window.scrollTo(0, document.body.scrollHeight)"))
+        self.pack_start(self.web, True, True, 0)
+        self.note = Gtk.Label(xalign=0, margin_start=12, margin_end=12)
+        self.note.set_line_wrap(True)
+        self.pack_start(self.note, False, False, 2)
+        row = Gtk.Box(spacing=6, margin=8)
+        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
+                                 top_margin=6, bottom_margin=6, accepts_tab=False)
+        self.text.connect("key-press-event", self.on_key)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_size_request(-1, 64)
+        sw.add(self.text)
+        frame = Gtk.Frame()
+        frame.get_style_context().add_class("sb-reply")
+        frame.add(sw)
+        row.pack_start(frame, True, True, 0)
+        win._mic(row, self.text)
+        self.send_btn = win._btn("Send", "mail-send-symbolic", "Enter sends, Shift+Enter makes a "
+                                 "new line", self.send, "suggested-action")
+        self.send_btn.set_valign(Gtk.Align.CENTER)
+        row.pack_start(self.send_btn, False, False, 0)
+        self.row = row
+        self.pack_start(row, False, False, 0)
+        GLib.timeout_add_seconds(2, self.poll)
+
+    def js(self, code):
+        if hasattr(self.web, "evaluate_javascript"):
+            self.web.evaluate_javascript(code, -1, None, None, None, None, None)
+        else:
+            self.web.run_javascript(code, None, None, None)
+
+    def get_text(self):
+        b = self.text.get_buffer()
+        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+
+    # ---- showing ---------------------------------------------------------------------
+
+    def open(self, s):
+        if self.s and self.s["id"] != s["id"]:
+            self.win.drafts[("chat", self.s["id"])] = self.get_text()
+        if not self.s or self.s["id"] != s["id"]:
+            self.text.get_buffer().set_text(self.win.drafts.pop(("chat", s["id"]), ""))
+        self.s, self.sig = s, None
+        self.gen += 1
+        gen = self.gen
+        self.pos = None
+        self.title.set_markup(f"<b>{GLib.markup_escape_text(s['title'][:80])}</b>")
+        self.note.set_text("")
+        self.show_state()
+        ctx = self.win.get_style_context()
+        okb, bg = ctx.lookup_color("theme_base_color")
+        okf, fg = ctx.lookup_color("theme_text_color")
+        cols = (_hex(bg) if okb else "#2b2b2f", _hex(fg) if okf else "#e8e8ea", "#a371f7")
+        t = getattr(self.win, "theme", None)
+        if t:
+            cols = (t["bg"], t["fg"], t["accent"])
+        path = s["path"]
+
+        def work():
+            try:
+                size = os.path.getsize(path)
+                ent, pos = core.transcript_part(path, max(0, size - FIRST))
+                page = build_html(s, ent[-KEEP:], *cols)
+            except Exception as e:
+                page, pos = "<body>Couldn't read this session: " + \
+                    GLib.markup_escape_text(str(e)) + "</body>", None
+            GLib.idle_add(lambda: (self.loaded(gen, page, pos), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def loaded(self, gen, page, pos):
+        if gen == self.gen:
+            self.pos = pos
+            self.web.load_html(page, "about:blank")
+
+    def poll(self):
+        try:
+            if self.s and self.get_mapped():
+                self.show_state()
+                self.more()
+        except Exception as e:                        # keep polling whatever happens
+            self.note.set_text(f"Couldn't update: {e}")
+        return True
+
+    def more(self):
+        """Add what has been written since."""
+        if self.pos is None or self.busy:
+            return
+        s = next((x for x in self.win.sessions if x["id"] == self.s["id"]), self.s)
+        size = os.path.getsize(s["path"])
+        if size < self.pos or (agents.agent_of(s) != "claude" and size != self.pos):
+            self.open(s)                              # rewritten: show it afresh
+            return
+        if size == self.pos:
+            return
+        self.busy, gen, pos = True, self.gen, self.pos
+
+        def work():
+            try:
+                ent, new = core.transcript_part(s["path"], pos)
+                parts = render(ent, agents.NAMES[agents.agent_of(s)])
+            except Exception:
+                parts, new = [], pos
+            GLib.idle_add(lambda: (self.add(gen, parts, new), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def add(self, gen, parts, pos):
+        self.busy = False
+        if gen != self.gen:
+            return
+        self.pos = pos
+        if parts:
+            # keep your place if you have scrolled up to read; otherwise follow along
+            self.js("(function(){var d=document,b=d.documentElement,low=window.innerHeight+"
+                    "window.scrollY>=b.scrollHeight-120,l=d.getElementById('log');if(!l)return;"
+                    "l.insertAdjacentHTML('beforeend'," + json.dumps("".join(parts)).replace(
+                        "<", "\\u003c") + f");while(l.children.length>{KEEP * 2})"
+                    "l.removeChild(l.firstChild);if(low)window.scrollTo(0,b.scrollHeight);})()")
+
+    def show_state(self):
+        lv = self.win.live.get(self.s["id"])
+        claude = agents.agent_of(self.s) == "claude"
+        word = "closed" if not lv else "open" if not claude else {
+            "busy": "◐ working", "shell": "◐ working", "idle": "● ready",
+            "waiting": "⏳ needs you"}.get(lv["status"], "open")
+        self.state.set_text(word)
+        can = bool(lv) and claude
+        self.row.set_sensitive(can)
+        sig = (word, can)
+        if sig == getattr(self, "sig", None):
+            return
+        self.sig = sig
+        self.note.set_text(
+            "It is asking you something that can only be answered in its terminal: press Show terminal."
+            if lv and claude and lv["status"] == "waiting" else
+            "It is closed. Open it from the list to reply." if not lv else
+            f"You can read it here. Reply in its terminal ({agents.NAMES[agents.agent_of(self.s)]})."
+            if not claude else "")
+
+    # ---- replying ----------------------------------------------------------------------
+
+    def on_key(self, _w, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not ev.state & Gdk.ModifierType.SHIFT_MASK:
+            self.send()
+            return True
+        return False
+
+    def send(self):
+        text, sid = self.get_text(), self.s["id"]
+        if not text or not self.send_btn.get_sensitive():
+            return
+        self.send_btn.set_sensitive(False)
+        self.note.set_text("Sending…")
+
+        def work():
+            try:
+                lv = core.live_sessions().get(sid)
+                ok, msg = handover.type_into(lv, text) if lv else (False, "it is no longer open")
+            except Exception as e:
+                ok, msg = False, str(e)
+            GLib.idle_add(lambda: (self.sent(sid, text, ok, msg), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def sent(self, sid, text, ok, msg):
+        self.send_btn.set_sensitive(True)
+        if self.s["id"] != sid:
+            if not ok:
+                self.win.drafts[("chat", sid)] = text
+                self.win.say(f"  ⚠ not sent: {msg}. Your words are kept.")
+            return
+        if ok and self.get_text() == text:
+            self.text.get_buffer().set_text("")
+        self.note.set_text("Sent." if ok else f"Not sent: {msg}. Your words are still here.")

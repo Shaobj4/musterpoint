@@ -86,6 +86,8 @@ def _inside(pid, top):
 def type_into(lv, text):
     """Type one line into an open session and press Enter. Returns (ok, message). Only one
     message at a time goes into a terminal, whichever window or thread sends it."""
+    if lv.get("kind") == "agent":
+        return False, "messages can only be sent to Claude sessions so far"
     pane = core._pane(lv)
     if not pane:
         return False, "it runs in a plain terminal tab, so Switchboard can't type into it"
@@ -133,6 +135,10 @@ def start(s, live=None):
     """Ask for the handover. Returns (ok, message, handover file)."""
     if not core.SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id", ""
+    from . import agents
+    no = agents.claude_only(s, "Hand over")
+    if no:
+        return False, no, ""
     path = new_file(s)
     lv = (core.live_sessions() if live is None else live).get(s["id"])
     if lv:

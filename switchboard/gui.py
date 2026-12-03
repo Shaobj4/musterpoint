@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import claims, context, handover, mic, nextmsg, retire, todo   # noqa: E402
+from . import agents, claims, context, handover, mic, nextmsg, retire, todo   # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -51,6 +51,9 @@ CSS = b"""
 .sb-prompt     { background-color: alpha(currentColor, 0.06); border-radius: 8px; padding: 8px; }
 .sb-log, .sb-log text { font-family: monospace; font-size: 9pt; }
 .sb-reboot     { font-weight: bold; }
+.sb-seg button { background-color: alpha(currentColor, 0.06); border: none; }
+.sb-seg button:checked { background-color: alpha(#a371f7, 0.55); font-weight: bold; }
+.sb-reply      { border-radius: 10px; border: 1px solid alpha(currentColor, 0.28); }
 .sb-menurow    { padding: 8px 10px; border-radius: 9px; border: none; }
 .sb-menurow:hover, .sb-tile:hover { background-color: alpha(currentColor, 0.10); }
 .sb-tile       { padding: 12px 8px; border-radius: 12px; border: none; min-width: 84px;
@@ -329,6 +332,7 @@ class Sessions(Gtk.Window):
         self.search_btn.set_tooltip_text("Search   Ctrl+F")
         self.bin_imgs, self.bin_full = [], False
         self.build_toggles()
+        self.agent, self.agents_here = self.ui.get("agent", "all"), ["claude"]
         self.layout = self.ui.get("layout", "clean")
         if self.layout not in [k for k, _n, _d in self.LAYOUTS]:
             self.layout = "clean"
@@ -384,14 +388,65 @@ class Sessions(Gtk.Window):
                         ("edit-delete-symbolic", f"Move the selected sessions to the Bin "
                          f"({BIN_DAYS} days to restore)   Delete", self.on_bin)):
                     hb.pack_start(self._icon(icon, tip, cb))
+            if self.layout == "clean" and len(self.agents_here) > 1:
+                hb.pack_start(self.agent_switch())
             menu = Gtk.MenuButton()
             menu.add(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
             menu.set_tooltip_text("Main menu")
             menu.set_popover(self.build_menu(menu))
             hb.pack_end(menu)
             hb.pack_end(self.search_btn)
+        if self.layout != "clean" and len(self.agents_here) > 1:
+            (hb.pack_start if self.layout == "sidebar" else hb.pack_end)(self.agent_pick())
         self.header.show_all()
         self.update_bin_icon(self.bin_full)
+
+    def agent_names(self):
+        return [("all", "All")] + [(a, agents.NAMES[a]) for a in self.agents_here]
+
+    def agent_switch(self):
+        """One button per tool (Claude, Codex, OpenCode)."""
+        box = Gtk.Box()
+        box.get_style_context().add_class("linked")
+        box.get_style_context().add_class("sb-seg")
+        first = None
+        for key, name in self.agent_names():
+            b = Gtk.RadioButton.new_with_label_from_widget(first, name)
+            first = first or b
+            b.set_mode(False)
+            b.set_active(self.agent == key)
+            b.connect("toggled", lambda b, k=key: b.get_active() and self.set_agent(k))
+            box.pack_start(b, False, False, 0)
+        return box
+
+    def agent_pick(self):
+        c = Gtk.ComboBoxText()
+        for key, name in self.agent_names():
+            c.append(key, "All tools" if key == "all" else name)
+        c.set_active_id(self.agent)
+        c.connect("changed", lambda c: self.set_agent(c.get_active_id()))
+        return c
+
+    def set_agent(self, key):
+        if key == self.agent:
+            return
+        self.agent = self.ui["agent"] = key
+        self.filter.refilter()
+        self._nav_sig = None
+        self.rebuild_nav()
+        self.save_ui()
+
+    def agents_changed(self):
+        here = [a for a in agents.NAMES if a == "claude" or any(
+            agents.agent_of(s) == a for s in self.sessions)]
+        if here != self.agents_here:
+            self.agents_here = here
+            if self.agent != "all" and self.agent not in here:
+                self.agent = self.ui["agent"] = "all"
+            self.fill_header()
+
+    def only_claude(self, ids):
+        return all(agents.agent_of(self.by_id[i]) == "claude" for i in ids if i in self.by_id)
 
     def update_bin_icon(self, full):
         """A full or an empty bin, instead of a number."""
@@ -424,7 +479,10 @@ class Sessions(Gtk.Window):
                             lambda st: st["alerts"].__setitem__(k, b.get_active())))
                   for key, label in (("needs", "Alert me when a session needs me"),
                                      ("finished", "Alert me when a session finishes"))]
-        self.toggles = [self.show_small, self.show_side, self.show_log, self.auto_sum,
+        self.open_chat = check("Show open sessions as a chat in this window",
+                               self.ui.get("open_chat", True), lambda *_: self.save_ui(),
+                               "Off: bring its terminal window forward instead")
+        self.toggles = [self.open_chat, self.show_small, self.show_side, self.show_log, self.auto_sum,
                         self.cpu_model] + alerts
 
     def menu_items(self):
@@ -590,7 +648,13 @@ class Sessions(Gtk.Window):
         self.act["open"].set_sensitive(bool(ids))
         self.act["on"].set_sensitive(any(not self.live[i]["remote"] for i in live))
         self.act["off"].set_sensitive(any(self.live[i]["remote"] for i in live))
-        self.act["next"].set_sensitive(len(ids) == 1 and bool(live))
+        cl = self.only_claude(ids)
+        self.act["next"].set_sensitive(len(ids) == 1 and bool(live) and cl)
+        for k in ("move", "bin"):
+            self.act[k].set_sensitive(bool(ids) and cl)
+        if not cl:
+            self.act["on"].set_sensitive(False)
+            self.act["off"].set_sensitive(False)
 
     def helper_running(self):
         try:
@@ -605,6 +669,7 @@ class Sessions(Gtk.Window):
         self.nav.get_style_context().add_class("sb-nav")
         self.nav.connect("row-selected", self.on_nav)
         self.nav.set_header_func(self._nav_header, None)
+        self.nav.connect("row-activated", lambda *_: self.chat and self.hide_chat())
         nsw = Gtk.ScrolledWindow()
         nsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         nsw.set_size_request(210, -1)
@@ -623,6 +688,7 @@ class Sessions(Gtk.Window):
         self.pages.add_named(self.build_needs(), "needs")
         self.pages.add_named(self.build_today(), "today")
         self.pages.add_named(self.build_usage(), "usage")
+        self.chat = None                              # made the first time it's needed
         box.pack_start(self.pages, True, True, 0)
         return box
 
@@ -639,7 +705,8 @@ class Sessions(Gtk.Window):
         """(key, label, count, section) for the sidebar."""
         small = self.show_small.get_active()
         vis = [s for s in self.sessions if not s["archived"]          # same rules as the list
-               and (small or s["size"] >= SMALL or s["id"] in self.live)]
+               and (small or not is_small(s) or s["id"] in self.live)
+               and self.agent in ("all", agents.agent_of(s))]
         st = load_state()
         needs = self.needs_count(st)
         rows = [("all", "🗂  All sessions", len(vis), "Views"),
@@ -694,6 +761,8 @@ class Sessions(Gtk.Window):
         if row is None:
             return
         if getattr(self, "_nav_building", False) and row.key == self.view_key:
+            if self.pages.get_visible_child_name() == "chat":
+                return                                # a refresh must not close the chat
             if row.key in self.PAGES and not getattr(self, "_page_shown", None) == row.key:
                 getattr(self, self.PAGES[row.key])()    # e.g. opened with --today
                 self._page_shown = row.key
@@ -1580,7 +1649,8 @@ class Sessions(Gtk.Window):
                   sidew=max(300, getattr(self, "_sidew", 440)),
                   logh=max(60, getattr(self, "_logh", 140)), small=self.show_small.get_active(),
                   side=self.show_side.get_active(), log=self.show_log.get_active(),
-                  autosum=self.auto_sum.get_active(), view=getattr(self, "view_key", "all"),
+                  autosum=self.auto_sum.get_active(), open_chat=self.open_chat.get_active(),
+                  view=getattr(self, "view_key", "all"),
                   theme=self.ui.get("theme", SYSTEM), density=self.density,
                   scale=self.scale_pct,
                   colw={c.sb_name: c.get_width() for c in self.view.get_columns()
@@ -1695,10 +1765,14 @@ class Sessions(Gtk.Window):
             star = "⭐ " if s.get("fav") else ""
             grp = f"  <small><span alpha='55%'>{_esc(s['group'])}</span></small>" \
                 if s.get("group") else ""
-            return f"<b>{star}{_esc(s['title'])}</b>{grp}"
+            tag = "" if agents.agent_of(s) == "claude" else \
+                f"  <small><b>{agents.NAMES[s['agent']]}</b></small>"
+            return f"<b>{star}{_esc(s['title'])}</b>{tag}{grp}"
         sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
         star = "⭐ " if s.get("fav") else ""
         grp = f"{s['group']} · " if s.get("group") else ""
+        if agents.agent_of(s) != "claude":
+            grp = f"{agents.NAMES[s['agent']]} · " + grp
         if sub and sub[:60] != s["title"][:60]:
             line2 = grp + sub[:140]
         else:
@@ -1709,6 +1783,7 @@ class Sessions(Gtk.Window):
     def loaded(self, sessions):
         self.sessions = sessions
         self.by_id = {s["id"]: s for s in sessions}
+        self.agents_changed()
         self.live = live_sessions()
         snapshot(self.live, sessions)
         keep = self.selected_ids()
@@ -1896,7 +1971,7 @@ class Sessions(Gtk.Window):
     def visible(self, model, it, _data):
         q = self.search.get_text().strip().lower()
         s = self.by_id.get(model[it][C_ID])
-        if s is None:
+        if s is None or self.agent not in ("all", agents.agent_of(s)):
             return False
         v = getattr(self, "view_key", "all")
         if v == "archived":
@@ -1910,7 +1985,7 @@ class Sessions(Gtk.Window):
             return False
         elif v.startswith("group:") and s["group"] != v[6:]:
             return False
-        if not self.show_small.get_active() and s["size"] < SMALL \
+        if not self.show_small.get_active() and is_small(s) \
                 and s["id"] not in self.live and not q:
             return False
         if q:
@@ -2072,7 +2147,7 @@ class Sessions(Gtk.Window):
             v.set_text(t[:600] or "—")
             k.show()
             v.show()
-        self.d_open.get_child().get_children()[-1].set_label("Show window" if lv else "Open")
+        self.d_open.get_child().get_children()[-1].set_label("Show" if lv else "Open")
         self.d_open.set_sensitive(True)
         self.d_sum.show()
         if getattr(self, "_sum_shown", None) != (s["id"], s["size"]) or self._sum_want == s["id"]:
@@ -2161,7 +2236,7 @@ class Sessions(Gtk.Window):
 
     def on_summarise_all(self):
         small = self.show_small.get_active()
-        todo = [s for s in self.sessions if not s["archived"] and (small or s["size"] >= SMALL)
+        todo = [s for s in self.sessions if not s["archived"] and (small or not is_small(s))
                 and needs_summary(s)]
         if not todo:
             self.say("Every session already has an up-to-date summary.")
@@ -2234,6 +2309,12 @@ class Sessions(Gtk.Window):
             return
         s = self.by_id[ids[0]]
         cmd = f"cd {shlex.quote(s['cwd'])} && claude --resume {shlex.quote(s['id'])}"
+        if agents.agent_of(s) != "claude":
+            argv, bad = agents.command(s["agent"], s["real"])
+            if bad:
+                self.say(bad)
+                return
+            cmd = f"cd {shlex.quote(s['cwd'])} && {shlex.join(argv)}"
         cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         cb.set_text(cmd, -1)
         cb.store()
@@ -2261,6 +2342,42 @@ class Sessions(Gtk.Window):
                                     "within a few seconds.")
         threading.Thread(target=work, daemon=True).start()
 
+    def show_chat(self, sid):
+        """An open session as a readable chat inside this window."""
+        s = self.by_id.get(sid)
+        if not s:
+            return
+        if self.chat is None:
+            try:
+                from .chat import Chat
+                self.chat = Chat(self, self.hide_chat, self.raise_one)
+            except (ImportError, ValueError) as e:    # no WebKit: the terminal still works
+                self.say(f"The chat view needs WebKit ({e}); showing the terminal instead.")
+                self.raise_one(sid)
+                return
+            self.chat.show_all()
+            self.pages.add_named(self.chat, "chat")
+        sel = self.view.get_selection()               # the details panel shows the same one
+        if self.selected_ids() != [sid]:
+            sel.unselect_all()
+            for row in self.sort:
+                if row[C_ID] == sid:
+                    sel.select_iter(row.iter)
+        self.chat.open(s)
+        self.pages.set_visible_child_name("chat")
+        self.chat.text.grab_focus()
+
+    def hide_chat(self):
+        k = self.view_key
+        self.pages.set_visible_child_name(k if k in self.PAGES else "list")
+
+    def show_open(self, sid):
+        """What clicking an already open session does (see Settings)."""
+        if self.open_chat.get_active():
+            self.show_chat(sid)
+        else:
+            self.raise_one(sid)
+
     def raise_one(self, sid):
         lv = live_sessions().get(sid)
         if not lv:
@@ -2272,14 +2389,14 @@ class Sessions(Gtk.Window):
     def on_open(self):
         ids = self.selected_ids()
         if len(ids) == 1 and ids[0] in self.live:
-            self.raise_one(ids[0])
+            self.show_open(ids[0])
             return
         self.launch(ids)
 
     def on_double_click(self, view, path, _col):
         sid = self.sort[path][C_ID]
         if sid in live_sessions():
-            self.raise_one(sid)
+            self.show_open(sid)
             return
         self.launch([sid])
 
@@ -2338,6 +2455,9 @@ class Sessions(Gtk.Window):
         k = ev.keyval
         if k == Gdk.KEY_F11:
             self.toggle_fullscreen()
+            return True
+        if k == Gdk.KEY_Escape and self.pages.get_visible_child_name() == "chat":
+            self.hide_chat()
             return True
         if k == Gdk.KEY_Escape and self.fullscreened and not self.searchbar.get_search_mode():
             self.unfullscreen()
@@ -2412,8 +2532,13 @@ class Sessions(Gtk.Window):
             menu.append(it)
             return it
         one = len(ids) == 1
+        cl, oc = self.only_claude(ids), "Claude sessions only"
         open_ = one and ids[0] in self.live
-        add("Show window" if open_ else "Open", self.on_open, bool(ids))
+        if open_:
+            add("💬 Show as a chat here", lambda: self.show_chat(ids[0]))
+            add("🖥 Show its terminal window", lambda: self.raise_one(ids[0]))
+        else:
+            add("Open", self.on_open, bool(ids))
         add("📖 Read conversation   Space", self.on_read, one)
         add("➕ New session here", lambda: self.on_new(self.by_id[ids[0]].get("cwd")), one)
         add("Rename…   F2", self.on_rename, one)
@@ -2430,27 +2555,29 @@ class Sessions(Gtk.Window):
         gi_.set_sensitive(bool(ids))
         m.append(gi_)
         m.append(Gtk.SeparatorMenuItem())
-        add("🗑 Move to Bin (delete)   Delete", self.on_bin, bool(ids))
+        add("🗑 Move to Bin (delete)   Delete", self.on_bin, bool(ids) and cl, why=oc)
         allarch = ids and all(self.by_id[i]["archived"] for i in ids)
         if allarch:
             add("Unarchive", self.on_archive, True)
         else:
             add("🗄 Archive (hide in Switchboard)", self.on_archive, bool(ids))
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
-                bool(ids))
+                bool(ids) and cl, why=oc)
         m.append(Gtk.SeparatorMenuItem())
-        add("💬 Next message…", self.on_next, open_,
-            why="select one open session" if not one else "open the session first")
+        add("📝 Next message…", self.on_next, open_ and cl,
+            why=oc if not cl else "select one open session" if not one else "open the session first")
         add("✉ Send a message to the open ones…", self.on_send,
-            any(i in self.live for i in ids), why="none of these is open: open one first")
-        add("🤝 Hand over and continue in a new session…", self.on_handover, one,
-            why="select just one")
-        add("Fork (open a copy to try another direction)", self.on_fork, one,
-            why="select just one")
-        add("🧹 Safe to retire?", self.on_retire, one, why="select just one")
+            any(i in self.live for i in ids) and cl,
+            why=oc if not cl else "none of these is open: open one first")
+        add("🤝 Hand over and continue in a new session…", self.on_handover, one and cl,
+            why=oc if not cl else "select just one")
+        add("Fork (open a copy to try another direction)", self.on_fork, one and cl,
+            why=oc if not cl else "select just one")
+        add("🧹 Safe to retire?", self.on_retire, one and cl,
+            why=oc if not cl else "select just one")
         add("Export to Markdown…", self.on_export, one)
         add("Copy resume command", self.copy_resume, one)
-        add("Move to folder…", self.on_move, bool(ids))
+        add("Move to folder…", self.on_move, bool(ids) and cl, why=oc)
         m.show_all()
         return m
 

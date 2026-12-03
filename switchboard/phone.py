@@ -173,7 +173,7 @@ def list_page(site, me, view, q, msg):
         out.append(f"<div class='c w'>{E(msg)}</div>")
     if view != "needs":
         out.append(f"<form><input name=q value='{E(q)}' placeholder='Find a session'></form>")
-    rows = [s for s in site.data() if not s["archived"] and (s["size"] >= core.SMALL or s["id"] in live)]
+    rows = [s for s in site.data() if not s["archived"] and (not core.is_small(s) or s["id"] in live)]
     rows.sort(key=lambda s: (s["id"] not in live, -s["mtime"]))
     n = 0
     for s in rows:

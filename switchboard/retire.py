@@ -46,6 +46,9 @@ def check(s, sessions, live, st=None):
     """{"verdict": "clear" | "not yet" | "look first", "facts": [(mark, text)]}"""
     st = st or core.load_state()
     facts = []
+    if s.get("agent", "claude") != "claude":
+        return {"verdict": "look first", "facts": [("?", "Only Claude sessions can be checked so "
+                                                    "far. Nothing about this one was looked at.")]}
     bad = lambda t: facts.append(("no", t))
     ok = lambda t: facts.append(("ok", t))
     maybe = lambda t: facts.append(("?", t))
@@ -123,7 +126,7 @@ def check(s, sessions, live, st=None):
         elif not dirty and not loose and mine:
             ok(f"{core.short_dir(top)}: its files are committed and pushed (as last seen here).")
     later = [x for x in sessions if x["id"] != s["id"] and x.get("cwd") == s.get("cwd")
-             and x["mtime"] > s["mtime"] + 3600 and x["size"] >= core.SMALL]
+             and x["mtime"] > s["mtime"] + 3600 and not core.is_small(x)]
     if later and s.get("cwd") != core.HOME:
         maybe(f"{len(later)} newer session(s) in the same folder, e.g. “{later[0]['title'][:50]}”. "
               "That doesn't prove they carried this work on.")

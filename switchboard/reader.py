@@ -45,7 +45,8 @@ def _rgba(hexcol, a):
     return "rgba(%d,%d,%d,%s)" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
 
 
-def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
+def render(entries, who="Claude"):
+    """Entries as safe HTML (raw HTML shown as text, only web and mail links)."""
     md = _md()
     parts = []
     shown = entries
@@ -65,7 +66,7 @@ def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
                          f'<div class="body">{body}</div></div>')
         elif e["role"] == "claude":
             md.reset()
-            parts.append(f'<div class="msg claude"><div class="who">Claude <span>{when}</span>'
+            parts.append(f'<div class="msg claude"><div class="who">{html.escape(who)} <span>{when}</span>'
                          f'</div><div class="body">{md.convert(e["text"])}</div></div>')
         else:
             res = (f'<div class="res-h">result</div><pre>{html.escape(e["result"])}</pre>'
@@ -73,7 +74,12 @@ def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
             parts.append(f'<details class="tool"><summary>🔧 {html.escape(e["text"])}</summary>'
                          f'<pre>{html.escape(e.get("input", ""))}</pre>{res}</details>')
     # Only web and mail links survive (no javascript:, file:, data: ...).
-    parts = [re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', p) for p in parts]
+    return [re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', p) for p in parts]
+
+
+def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
+    from .agents import NAMES, agent_of
+    parts = render(entries, NAMES[agent_of(s)])
     title = html.escape(s["title"])
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 :root {{ color-scheme: dark light; }}
@@ -104,7 +110,7 @@ a {{ color: {accent}; }}
 <h1 class="t">{title}</h1>
 <div class="meta">{html.escape(short_dir(s.get('cwd','')))} · last active {html.escape(ago(s['mtime']))} ·
 {len(entries)} steps · {html.escape(size_h(s['size']))}</div>
-{''.join(parts)}
+<div id="log">{''.join(parts)}</div>
 </body></html>"""
 
 

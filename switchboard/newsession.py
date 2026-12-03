@@ -124,7 +124,22 @@ class NewSessionDialog(Gtk.Dialog):
 
     def page_where(self):
         sw, box = self._page()
-        self._h(box, "Which folder should Claude work in?",
+        from . import agents
+        self.tool = Gtk.ComboBoxText()
+        for a in agents.available():
+            self.tool.append(a, agents.NAMES[a])
+        self.tool.set_active_id("claude")
+        self.tool.connect("changed", lambda *_: self.on_tool())
+        self.tool_note = Gtk.Label(xalign=0)
+        self.tool_note.set_line_wrap(True)
+        self.tool_note.get_style_context().add_class("dim-label")
+        if len(agents.available()) > 1:
+            self._h(box, "Which tool?")
+            row = Gtk.Box(spacing=10)
+            row.pack_start(self.tool, False, False, 0)
+            row.pack_start(self.tool_note, True, True, 0)
+            box.pack_start(row, False, False, 0)
+        self._h(box, "Which folder should it work in?",
                 "Your recent project folders, or choose (or create) another.")
         self.folders = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         self.folders.get_style_context().add_class("frame")
@@ -292,13 +307,20 @@ class NewSessionDialog(Gtk.Dialog):
 
     # ---- data <-> widgets -------------------------------------------------------
 
+    def on_tool(self):
+        t = self.tool.get_active_id()
+        self.tool_note.set_text("" if t == "claude" else "Uses its own settings. Only the folder, "
+                                "a model typed under “other”" + (
+                                    " and the first message" if t == "codex" else "") + " are passed on.")
+        self.validate()
+
     def _text(self, tv):
         b = tv.get_buffer()
         return b.get_text(b.get_start_iter(), b.get_end_iter(), False)
 
     def collect(self):
         mid = self.model.get_active_id() or ""
-        o = {"cwd": self.opts.get("cwd", ""),
+        o = {"cwd": self.opts.get("cwd", ""), "tool": self.tool.get_active_id() or "claude",
              "name": self.name.get_text().strip(),
              "model": self.model_other.get_text().strip() if mid == "other" else mid,
              "effort": self.effort.get_active_id() or "",
@@ -317,6 +339,8 @@ class NewSessionDialog(Gtk.Dialog):
 
     def load_into_widgets(self):
         o = self.opts
+        if not self.tool.set_active_id(o.get("tool") or "claude"):
+            self.tool.set_active_id("claude")
         self.set_folder(o.get("cwd", ""))
         self.name.set_text("")
         m = o.get("model", "")
@@ -424,7 +448,8 @@ class NewSessionDialog(Gtk.Dialog):
     def fill_review(self):
         o = self.collect()
         perm = next((l for k, l, _ in PERMISSION_TEXT if k == o["permission"]), "")
-        lines = [f"• Folder: {short_dir(o['cwd']) or '(none yet)'}",
+        lines = [f"• Tool: {self.tool.get_active_text()}",
+                 f"• Folder: {short_dir(o['cwd']) or '(none yet)'}",
                  f"• Name: {o['name'] or '(automatic)'}",
                  f"• Model: {o['model'] or 'your usual'}  ·  Effort: {EFFORT_TEXT.get(o['effort'], o['effort'])}",
                  f"• Permissions: {perm}",
@@ -439,6 +464,8 @@ class NewSessionDialog(Gtk.Dialog):
             lines.append("• Also: " + ", ".join(extras))
         lines.append("• First message: " + (o["message"][:120] + ("…" if len(o["message"]) > 120 else "")
                                             if o["message"] else "(none: start blank)"))
+        if o["tool"] != "claude":                     # say only what will really be passed on
+            lines = [l for l in lines if l.startswith(("• Tool", "• Folder", "• First"))]
         self.summary.set_text("\n".join(lines))
         argv, problem = build_command(o)
         self.cmd.set_text(shlex.join(argv) if argv else f"(not ready: {problem})")
@@ -474,7 +501,7 @@ class NewSessionDialog(Gtk.Dialog):
         if problem:
             self.problem.set_markup(f"<small>{GLib.markup_escape_text(problem)}</small>")
             return
-        if o["permission"] == "bypassPermissions":
+        if o["tool"] == "claude" and o["permission"] == "bypassPermissions":
             m = Gtk.MessageDialog(transient_for=self, modal=True,
                                   message_type=Gtk.MessageType.WARNING,
                                   buttons=Gtk.ButtonsType.NONE)

@@ -203,6 +203,11 @@ def title_of(m):
             or m.get("last_prompt") or m["id"][:8]).replace("\n", " ")[:90]
 
 
+def is_small(s):
+    """Too small to be worth listing (Claude's test sessions; copies are always short)."""
+    return s["size"] < SMALL and s.get("agent", "claude") == "claude"
+
+
 def all_sessions():
     """Every conversation on disk, newest first. Uses a cache so only files that
     changed since last time are read again."""
@@ -246,6 +251,22 @@ def all_sessions():
             out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime,
                             title=title_of(meta), cwd=home_of(meta, folder, homes),
                             in_archive=in_archive))
+    from . import agents
+    try:
+        agents.sync()
+    except Exception:                                # another agent's files must never
+        pass                                         # stop Claude's own list
+    for agent, sid, real, p in agents.places():
+        try:
+            st = os.stat(p)
+            c = cache.get(p)
+            meta = c["meta"] if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime \
+                else read_meta(p)
+        except OSError:
+            continue
+        fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
+        out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime, title=title_of(meta),
+                        in_archive=False, agent=agent, real=real))
     os.makedirs(STATE, exist_ok=True)
     atomic_write(INDEX, json.dumps(fresh))
     st = load_state()
@@ -306,6 +327,8 @@ def live_sessions():
             "status": d.get("status", ""), "remote": bool(d.get("bridgeSessionId")),
             "waitingFor": d.get("waitingFor") or "",
             "tmux": d.get("tmux", ""), "kind": d.get("kind", "")}
+    from . import agents
+    out.update(agents.live())
     return out
 
 
@@ -432,7 +455,7 @@ def before_reboot(sessions):
         except (OSError, ValueError, KeyError):
             continue
     ids = [s["id"] for s in sessions if bt - 6 * 3600 <= s["mtime"] <= bt
-           and s["size"] >= SMALL]
+           and not is_small(s)]
     return ids, "active in the 6 hours before this boot (no saved list)"
 
 
@@ -492,6 +515,17 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
     Returns (ok, message)."""
     if not SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id"
+    if s.get("agent", "claude") != "claude":
+        from . import agents
+        if fork:
+            return False, agents.claude_only(s, "Fork")
+        argv, problem = agents.command(s["agent"], s["real"], message)
+        if problem:
+            return False, problem
+        cwd = s.get("cwd") or HOME
+        if not os.path.isdir(cwd):
+            return False, f"folder not found: {cwd} (is that drive plugged in?)"
+        return _launch(shlex.join(argv), s["title"], cwd, s["id"][:8], use_tmux, tab_tmux)
     if s.get("in_archive"):
         ok, msg = unarchive_files(s["id"])
         if not ok:
@@ -567,6 +601,15 @@ def build_command(o):
     cwd = os.path.expanduser(o.get("cwd") or "")
     if not cwd or not os.path.isdir(cwd):
         return None, "choose a folder that exists"
+    if (o.get("tool") or "claude") != "claude":
+        from . import agents
+        if o["tool"] not in agents.SOURCES:
+            return None, "unknown tool"
+        m = (o.get("model") or "").strip()
+        m = "" if m in MODELS else m                  # opus, sonnet... are Claude's own names
+        if m and not _SAFE_NAME.match(m):
+            return None, "the model name has characters a model name can't have"
+        return agents.command(o["tool"], "", (o.get("message") or "").strip(), m)
     argv = [CLAUDE]
     name = (o.get("name") or "").strip()
     if name:
@@ -771,6 +814,8 @@ def set_remote(sid, on):
     lv = live_sessions().get(sid)
     if not lv:
         return False, "not open"
+    if lv.get("kind") == "agent":
+        return False, "the Claude app only shows Claude sessions"
     if lv["remote"] == on:
         return True, "already " + ("on" if on else "off")
     pane = _pane(lv)
@@ -818,6 +863,9 @@ def rehome(s, new_cwd, live=None):
     folder Claude Code uses for new_cwd. Your own files are not touched.
     A moved session resumes there with its full memory and keeps saving in the
     new place. Returns (ok, message)."""
+    if s.get("agent", "claude") != "claude":
+        from . import agents
+        return False, agents.claude_only(s, "Moving to another folder")
     live = live_sessions() if live is None else live
     if s["id"] in live:
         return False, "it is open right now; close it first"
@@ -953,6 +1001,9 @@ def _stash(s, root, live, what):
     live = live_sessions() if live is None else live
     if not UUID.match(s["id"]):
         return False, "not a session id"
+    if s.get("agent", "claude") != "claude":
+        from . import agents
+        return False, agents.claude_only(s, f"Moving to the {what}")
     if s["id"] in live:
         return False, "it is open right now; close it first"
     if s.get("in_archive"):
@@ -1621,7 +1672,7 @@ def make_digest(sessions, hours=24, timeout=600):
     import urllib.request
     cutoff = time.time() - hours * 3600
     recent = [s for s in sessions if s["mtime"] >= cutoff and not s.get("archived")
-              and s["size"] >= SMALL]
+              and not is_small(s)]
     if not recent:
         return False, "no sessions were active in the last day"
     st = load_state()
@@ -1680,46 +1731,61 @@ def _tool_line(name, inp):
 
 
 def transcript(path):
-    """The conversation as a list of entries:
+    """The whole conversation (see entries)."""
+    with open(path, "rb") as fh:
+        return entries(fh)
+
+
+def transcript_part(path, start):
+    """(entries from byte start to the last complete line, where that line ends)"""
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        data = fh.read()
+    end = data.rfind(b"\n") + 1
+    lines = data[:end].split(b"\n")
+    return entries(lines), start + end
+
+
+def entries(lines):
+    """A conversation's lines as a list of entries:
        {"role": "user" | "claude" | "tool", "text", "ts", "tool", "input", "result"}
     Tool results are attached to the tool call they answer (trimmed)."""
     out, by_tool = [], {}
-    with open(path, "rb") as fh:
-        for raw in fh:
-            if b'"user"' not in raw and b'"assistant"' not in raw:
-                continue
-            try:
-                e = json.loads(raw)
-            except ValueError:
-                continue
-            ts = e.get("timestamp", "")
-            c = e.get("message", {}).get("content")
-            if e.get("type") == "user":
-                txt = _prompt_text(e)
-                if txt:
-                    out.append({"role": "user", "text": txt, "ts": ts})
-                elif isinstance(c, list):
-                    for x in c:
-                        if isinstance(x, dict) and x.get("type") == "tool_result":
-                            r = x.get("content")
-                            if isinstance(r, list):
-                                r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
-                            t = by_tool.get(x.get("tool_use_id"))
-                            if t is not None:
-                                t["result"] = (r or "")[:1500]
+    for raw in lines:
+        if b'"user"' not in raw and b'"assistant"' not in raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        ts = e.get("timestamp", "")
+        c = e.get("message", {}).get("content")
+        if e.get("type") == "user":
+            txt = _prompt_text(e)
+            if txt:
+                out.append({"role": "user", "text": txt, "ts": ts})
             elif isinstance(c, list):
                 for x in c:
-                    if not isinstance(x, dict):
-                        continue
-                    if x.get("type") == "text" and x.get("text", "").strip():
-                        out.append({"role": "claude", "text": x["text"], "ts": ts})
-                    elif x.get("type") == "tool_use":
-                        t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,
-                             "text": _tool_line(x.get("name", "tool"), x.get("input")),
-                             "input": json.dumps(x.get("input", {}), indent=1)[:1500],
-                             "result": ""}
-                        by_tool[x.get("id")] = t
-                        out.append(t)
+                    if isinstance(x, dict) and x.get("type") == "tool_result":
+                        r = x.get("content")
+                        if isinstance(r, list):
+                            r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
+                        t = by_tool.get(x.get("tool_use_id"))
+                        if t is not None:
+                            t["result"] = (r or "")[:1500]
+        elif isinstance(c, list):
+            for x in c:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "text" and x.get("text", "").strip():
+                    out.append({"role": "claude", "text": x["text"], "ts": ts})
+                elif x.get("type") == "tool_use":
+                    t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,
+                         "text": _tool_line(x.get("name", "tool"), x.get("input")),
+                         "input": json.dumps(x.get("input", {}), indent=1)[:1500],
+                         "result": ""}
+                    by_tool[x.get("id")] = t
+                    out.append(t)
     return out
 
 

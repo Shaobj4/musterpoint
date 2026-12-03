@@ -126,7 +126,7 @@ class Watcher:
 
     def want_summary(self, sid):
         s = self.by_id.get(sid)
-        if not s or sid in self.queued or s["size"] < SMALL:
+        if not s or sid in self.queued or is_small(s):
             return
         if time.time() - self.last_summary_try.get(sid, 0) < MIN_GAP_PER_SESSION:
             return

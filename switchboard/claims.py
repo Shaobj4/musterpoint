@@ -102,6 +102,9 @@ def deliver(live, type_into):
     sent = []
     for sid, items in todo.items():
         lv = live.get(sid)
+        if lv and lv.get("kind") == "agent":
+            why(items, "it is not a Claude session: tell it yourself")
+            continue
         if not lv or lv["status"] in core.WORKING or lv["status"] == "waiting":
             continue
         if not core._pane(lv):

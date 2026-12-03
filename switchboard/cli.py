@@ -129,7 +129,7 @@ def cli():
     snapshot(live, sessions)
     show_all = "--all" in args
     for s in sessions:
-        if s["size"] < SMALL and not show_all and s["id"] not in live:
+        if is_small(s) and not show_all and s["id"] not in live:
             continue
         mark = "●" if s["id"] in live else " "
         rc = "📱" if live.get(s["id"], {}).get("remote") else "  "
