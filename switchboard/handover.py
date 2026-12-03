@@ -10,6 +10,7 @@
 The old session is never closed or changed.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -23,6 +24,7 @@ END = "END OF HANDOVER"
 SECTIONS = ["Asked for", "Decided and why", "Done", "Not finished",
             "Waiting on the user", "Warnings"]
 TAIL = 4 * 1024 * 1024
+SETTLE = 2                        # seconds
 QUIET = 30                        # seconds without a change before a file counts as final
 # How a transcript names a permission mode -> the option that sets it. Skipping every
 # permission check is never carried over without you choosing it again.
@@ -82,10 +84,25 @@ def _inside(pid, top):
 
 
 def type_into(lv, text):
-    """Type one line into an open session and press Enter. Returns (ok, message)."""
+    """Type one line into an open session and press Enter. Returns (ok, message). Only one
+    message at a time goes into a terminal, whichever window or thread sends it."""
     pane = core._pane(lv)
     if not pane:
         return False, "it runs in a plain terminal tab, so Switchboard can't type into it"
+    core._private_dir(core.STATE)
+    with open(os.path.join(core.STATE, "typing-" + re.sub(r"\W", "", pane) + ".lock"), "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False, "another message is being typed into it; try again in a moment"
+        now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
+        ok, msg = _type(dict(lv, status=now["status"]) if now else lv, pane, text)
+        if ok:
+            time.sleep(SETTLE)                        # let its status change before the next one
+        return ok, msg
+
+
+def _type(lv, pane, text):
     if lv["status"] in core.WORKING:
         return False, "it is busy working; try again when it has finished"
     if lv["status"] == "waiting" or not core._box_empty(pane):

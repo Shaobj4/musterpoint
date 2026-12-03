@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 import secrets
+import signal
 import subprocess
 import threading
 import time
@@ -317,6 +318,7 @@ def serve(address, port, site):
     return srv
 
 
+PIDFILE = os.path.join(core.STATE, "phone.pid")
 AUTOSTART = os.path.join(core.HOME, ".config", "autostart", "switchboard-phone.desktop")
 
 
@@ -342,6 +344,21 @@ def launch():
                      stderr=subprocess.DEVNULL)
 
 
+def stop():
+    """Stop the running page (by its recorded process number). Returns a message."""
+    try:
+        with open(PIDFILE) as fh:
+            pid = int(fh.read())
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read()
+        if b"--phone-page" not in cmd or b"switchboard" not in cmd:
+            return "the phone page isn't running"
+        os.kill(pid, signal.SIGTERM)
+        return f"stopped the phone page (process {pid})"
+    except (OSError, ValueError):
+        return "the phone page isn't running"
+
+
 def main():
     """Keep the page running while it's switched on (switchboard --phone-page)."""
     core._private_dir(core.STATE)
@@ -351,6 +368,7 @@ def main():
     except OSError:
         print("The phone page is already running.")
         return
+    core.atomic_write(PIDFILE, str(os.getpid()), 0o600)
     if not settings().get("hash") or not settings().get("on"):
         print("The phone page is off. Switch it on in Switchboard's menu.")
         return

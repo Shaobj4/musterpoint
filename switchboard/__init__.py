@@ -1,3 +1,3 @@
 """Switchboard: a desktop switchboard for your Claude Code sessions (unofficial).
 See core.py for an overview."""
-__version__ = "0.5.1"
+__version__ = "0.6.0"

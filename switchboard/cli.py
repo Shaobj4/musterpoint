@@ -63,6 +63,13 @@ def cli():
         from .watch import stop
         print(stop())
         return
+    if "--stop-phone-page" in args:
+        from . import phone
+        if "--off" in args:
+            phone.switch(False)
+            phone.start_at_login(False)
+        print(phone.stop())
+        return
     if "--phone-page" in args:
         from .phone import main as phone_main
         phone_main()

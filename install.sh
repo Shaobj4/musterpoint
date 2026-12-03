@@ -77,6 +77,11 @@ AUTO
   echo "Background helper started (it also starts at every login)."
 fi
 
+# A running phone page keeps the old code: restart it (it exits by itself when switched off).
+"$BIN/switchboard" --stop-phone-page >/dev/null 2>&1 || true
+sleep 1
+(setsid "$BIN/switchboard" --phone-page </dev/null >/dev/null 2>&1 &)
+
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: add $BIN to your PATH to run 'switchboard' from a terminal.";; esac
 echo
 echo "Installed. Open Switchboard from your menu, or run: switchboard"

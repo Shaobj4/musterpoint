@@ -69,8 +69,9 @@ def _local_day(ts):
 
 
 def _forget(db, sid):
-    """Remove everything indexed for one session (messages, usage, reply ids)."""
-    for table in ("msgs", "usage", "msgids", "files"):
+    """Remove one session's text from the index. Its token counts stay: they were used, a
+    fork may share them, and the reply ids stop them being counted twice on a restore."""
+    for table in ("msgs", "files"):
         db.execute(f"DELETE FROM {table} WHERE sid=?", (sid,))
 
 

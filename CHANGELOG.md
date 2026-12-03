@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- **Phone page** (menu; off by default): a private page on your Tailscale network, with a
+  passcode, that lists your sessions and what needs you, and opens them. It can't type into,
+  delete or move anything.
+- Only one message at a time is typed into a session.
+- The list keeps the size, time and title of growing sessions up to date by itself.
+- Usage totals no longer drop when a session is binned.
+
 ## 0.5.1
 
 - **Second opinion** on an "I did it" check: a fresh session looks for proof without being

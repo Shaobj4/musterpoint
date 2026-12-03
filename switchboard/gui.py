@@ -1545,6 +1545,8 @@ class Sessions(Gtk.Window):
             self._reloaded = time.time()
             self.reload()
         self.check_summaries()
+        if getattr(self, "_ticks", 0) % 12 == 11:     # about once a minute
+            self.refresh_grown()
         if note_lost(getattr(self, "_prev_live", {}), live):
             self.say("⚠ several sessions closed at the same moment: see the bar at the top.")
             self.update_summary()
@@ -1556,6 +1558,38 @@ class Sessions(Gtk.Window):
         if self._ticks % 6 == 0:
             self.refresh_groups()
         return True
+
+    def refresh_grown(self):
+        """Bring size, time and title of sessions that have grown up to date, in place."""
+        def changed(s):
+            try:
+                st = os.stat(s["path"])
+            except OSError:
+                return False
+            return st.st_size != s["size"]
+        if getattr(self, "_growing", False) or not any(changed(s) for s in self.sessions):
+            return
+        self._growing = True
+
+        def work():
+            try:
+                new = {s["id"]: s for s in all_sessions()}
+            finally:
+                self._growing = False
+            GLib.idle_add(lambda: (self.grown(new), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def grown(self, new):
+        for row in self.store:
+            s, n = self.by_id.get(row[C_ID]), new.get(row[C_ID])
+            if not s or not n or (s["size"], s["mtime"], s["title"]) == (
+                    n["size"], n["mtime"], n["title"]):
+                continue
+            s.update(n)
+            row[C_TITLE], row[C_WHEN], row[C_SIZE] = s["title"], ago(s["mtime"]), size_h(s["size"])
+            row[C_MTIME], row[C_BYTES] = s["mtime"], float(s["size"])
+            row[C_TITLE_MK] = self.title_markup(s)
+        self.show_details()
 
     def check_summaries(self):
         """Redraw what shows summaries when the helper has written a new one. Waits while

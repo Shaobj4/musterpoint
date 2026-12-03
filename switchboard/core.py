@@ -31,6 +31,7 @@ Command line:
   switchboard --pause-plan          what Pause & reboot would close
   switchboard --watch / --stop-watch   run / stop the background helper
   switchboard --phone-page          run the private phone page (if switched on)
+  switchboard --stop-phone-page [--off]   stop it (and switch it off)
   switchboard --today               open the window on the Today page
 
 Reads Claude Code's files (~/.claude/projects, ~/.claude/sessions) and never
