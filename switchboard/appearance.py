@@ -10,7 +10,7 @@ from .themes import THEMES, SYSTEM             # noqa: E402
 DENSITIES = [
     ("compact", "Compact", "One line per session, tight spacing: the most on screen."),
     ("comfortable", "Comfortable", "Two lines per session (title and first words). The default."),
-    ("spacious", "Spacious", "Extra room around everything: easiest to read."),
+    ("spacious", "Detailed", "Three lines per session: adds what it is waiting on you for, or what is left."),
 ]
 
 

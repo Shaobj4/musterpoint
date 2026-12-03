@@ -200,7 +200,7 @@ class Reader(Gtk.Window):
             decision.ignore()
             if act.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED and \
                     uri.startswith(("http://", "https://")):
-                Gtk.show_uri_on_window(self, uri, Gdk.CURRENT_TIME)
+                Gtk.show_uri_on_window(getattr(self, "win", self), uri, Gdk.CURRENT_TIME)
             return True
         if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore()

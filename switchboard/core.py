@@ -40,7 +40,9 @@ edits them. Its own data: ~/.local/state/switchboard/ and
 Nothing leaves this machine.
 """
 
+import contextlib
 import errno
+import fcntl
 import filecmp
 import json
 import os
@@ -308,7 +310,7 @@ def live_sessions():
     try:
         names = os.listdir(LIVE_DIR)
     except OSError:
-        return out
+        names = []                                   # no Claude yet: other tools may be running
     for n in names:
         if not n.endswith(".json"):
             continue
@@ -326,7 +328,8 @@ def live_sessions():
             "pid": pid, "cwd": d.get("cwd", ""), "name": d.get("name", ""),
             "status": d.get("status", ""), "remote": bool(d.get("bridgeSessionId")),
             "waitingFor": d.get("waitingFor") or "",
-            "tmux": d.get("tmux", ""), "kind": d.get("kind", "")}
+            "tmux": d.get("tmux", ""), "kind": d.get("kind", ""),
+            "bridge": d.get("bridgeSessionId") or ""}
     from . import agents
     out.update(agents.live())
     return out
@@ -371,6 +374,28 @@ def snapshot(live=None, sessions=None):
         pass
     atomic_write(OPEN_SET, json.dumps(rec, indent=1))
     return rec
+
+
+def claude_link(lv):
+    """The claude.ai address of an open, phone-connected session, or ""."""
+    b = (lv or {}).get("bridge") or ""
+    return f"https://claude.ai/code/{b}" if re.match(r"^session_[A-Za-z0-9]{8,64}$", b) else ""
+
+
+def open_claude_link(link):
+    """Open it where you chose ("claude_links" in config.json: "app" or "browser").
+    Returns (ok, message)."""
+    app = shutil.which("xdg-mime") and subprocess.run(
+        ["xdg-mime", "query", "default", "x-scheme-handler/claude"],
+        capture_output=True, text=True).stdout.strip()
+    use = CFG.get("claude_links") == "app" and app
+    url = "claude://" + link[len("https://"):] if use else link
+    try:
+        subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return False, f"couldn't open it: {e}"
+    return True, "opened in the Claude app" if use else "opened at claude.ai in your browser"
 
 
 def note_lost(prev, live):
@@ -809,8 +834,32 @@ def _wait(cond, secs):
     return False
 
 
+@contextlib.contextmanager
+def pane_lock(pane):
+    """Only one thing at a time is typed into a terminal, whichever window or thread does
+    it. Yields False when something else is being typed now."""
+    _private_dir(STATE)
+    with open(os.path.join(STATE, "typing-" + re.sub(r"\W", "", pane) + ".lock"), "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
 def set_remote(sid, on):
     """Switch Remote Control on or off in a running session. Returns (ok, msg)."""
+    pane = _pane(live_sessions().get(sid) or {})
+    if not pane:
+        return _set_remote(sid, on)
+    with pane_lock(pane) as mine:
+        if not mine:
+            return False, "a message is being typed into it; try again in a moment"
+        return _set_remote(sid, on)
+
+
+def _set_remote(sid, on):
     lv = live_sessions().get(sid)
     if not lv:
         return False, "not open"
@@ -1214,7 +1263,7 @@ def load_state():
     except (OSError, ValueError):
         st = {}
     for k, empty in (("names", {}), ("fav", []), ("archived", []), ("group", {}),
-                     ("dismissed", {}), ("handovers", {}), ("claims", {}), ("lost", {}),
+                     ("dismissed", {}), ("handovers", {}), ("claims", {}), ("lost", {}), ("family", {}),
                      ("alerts", {"needs": True, "finished": True})):
         st.setdefault(k, empty)
     return st

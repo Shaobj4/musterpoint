@@ -3,7 +3,7 @@ send them yourself."""
 
 from . import claims, context, core
 
-FULL = 80
+FULL = 80                         # time to hand over, while there is room to write
 
 
 def suggest(s, lv, st=None):

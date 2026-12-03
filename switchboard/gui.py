@@ -30,7 +30,8 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
-from . import agents, claims, context, handover, mic, nextmsg, retire, todo   # noqa: E402
+from . import (agents, claims, context, family, handover, mic, nextmsg, retire,   # noqa: E402
+               todo)
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -83,12 +84,7 @@ DENSITY = {
 .sb-navhead  { margin: 6px 12px 2px 12px; }
 """},
     "comfortable": {"ypad": 7, "gap": 10, "css": ""},
-    "spacious": {"ypad": 11, "gap": 14, "css": """
-.sb-nav row  { padding: 9px 12px; margin: 2px 8px; }
-.sb-card     { padding: 16px; margin: 9px 18px; }
-.sb-summary  { padding: 16px; }
-.sb-prompt   { padding: 11px; }
-"""},
+    "spacious": {"ypad": 7, "gap": 10, "css": ""},      # "Detailed": a third line per session
 }
 
 
@@ -482,7 +478,11 @@ class Sessions(Gtk.Window):
         self.open_chat = check("Show open sessions as a chat in this window",
                                self.ui.get("open_chat", True), lambda *_: self.save_ui(),
                                "Off: bring its terminal window forward instead")
-        self.toggles = [self.open_chat, self.show_small, self.show_side, self.show_log, self.auto_sum,
+        self.check_hand = check("Have a fresh session check each handover",
+                                self.ui.get("check_hand", True), lambda *_: self.save_ui(),
+                                "It compares the handover with the whole conversation and adds what "
+                                "is missing, before part 2 opens. Uses some of your Claude allowance")
+        self.toggles = [self.check_hand, self.open_chat, self.show_small, self.show_side, self.show_log, self.auto_sum,
                         self.cpu_model] + alerts
 
     def menu_items(self):
@@ -494,6 +494,8 @@ class Sessions(Gtk.Window):
                  self.on_summarise_all),
                 ("Sessions", "system-reboot-symbolic", "Pause and reboot…", "Reboot",
                  self.on_pause_reboot),
+                ("Sessions", "view-list-symbolic", "Find family links…", "Family",
+                 self.on_family_find),
                 ("Set up", "preferences-desktop-theme-symbolic", "Appearance…", "Looks",
                  self.show_appearance),
                 ("Set up", "audio-input-microphone-symbolic", "Voice…", "Voice", self.show_voice),
@@ -1557,6 +1559,9 @@ class Sessions(Gtk.Window):
         self.d_pills = Gtk.Box(spacing=6)
         box.pack_start(self.d_pills, False, False, 0)
 
+        self.d_family = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.pack_start(self.d_family, False, False, 0)
+
         self.d_sum = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.d_sum.get_style_context().add_class("sb-summary")
         box.pack_start(self.d_sum, False, False, 4)
@@ -1650,6 +1655,7 @@ class Sessions(Gtk.Window):
                   logh=max(60, getattr(self, "_logh", 140)), small=self.show_small.get_active(),
                   side=self.show_side.get_active(), log=self.show_log.get_active(),
                   autosum=self.auto_sum.get_active(), open_chat=self.open_chat.get_active(),
+                  check_hand=self.check_hand.get_active(),
                   view=getattr(self, "view_key", "all"),
                   theme=self.ui.get("theme", SYSTEM), density=self.density,
                   scale=self.scale_pct,
@@ -1753,6 +1759,29 @@ class Sessions(Gtk.Window):
             return f'<span foreground="{AMBER}">⚠ no folder</span>'
         return '<span alpha="45%">○</span>'
 
+    def detail_line(self, s):
+        """The Detailed view's third line: what matters most about a session."""
+        rec, _stale = cached_summary(s)
+        if not rec:
+            return ""
+        wait = waiting_items(s, self._detail_state())
+        if wait:
+            return (f'<span foreground="{AMBER}">Waiting on you:</span> {_esc(wait[0][:110])}'
+                    + (f" (+{len(wait) - 1})" if len(wait) > 1 else ""))
+        left = real_items(rec["summary"].get("outstanding"))
+        if left:
+            return f"Left to do: {_esc(left[0][:110])}" + (
+                f" (+{len(left) - 1})" if len(left) > 1 else "")
+        return f'<span foreground="{GREEN}">Nothing left to do</span>'
+
+    def _detail_state(self):
+        """state.json, read at most once a second (one row after another needs it)."""
+        t, st = getattr(self, "_dst", (0, None))
+        if time.time() - t > 1:
+            st = load_state()
+            self._dst = (time.time(), st)
+        return st
+
     def title_markup(self, s):
         hit = self.hits.get(s["id"]) if getattr(self, "hits", None) else None
         if hit:
@@ -1771,6 +1800,9 @@ class Sessions(Gtk.Window):
         sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
         star = "⭐ " if s.get("fav") else ""
         grp = f"{s['group']} · " if s.get("group") else ""
+        par = self.by_id.get(family.parent(s["id"], self._detail_state()))
+        if par:
+            grp = f"↳ {par['title'][:34]} · " + grp
         if agents.agent_of(s) != "claude":
             grp = f"{agents.NAMES[s['agent']]} · " + grp
         if sub and sub[:60] != s["title"][:60]:
@@ -1778,12 +1810,21 @@ class Sessions(Gtk.Window):
         else:
             line2 = grp.rstrip(" ·")
         top = f"<b>{star}{_esc(s['title'])}</b>"
+        if getattr(self, "density", "") == "spacious":
+            more = self.detail_line(s)
+            if more:
+                line2 = line2 or " "
+                return (top + f"\n<small><span alpha='60%'>{_esc(line2)}</span></small>"
+                        f"\n<small>{more}</small>")
         return top + (f"\n<small><span alpha='60%'>{_esc(line2)}</span></small>" if line2 else "")
 
     def loaded(self, sessions):
         self.sessions = sessions
         self.by_id = {s["id"]: s for s in sessions}
         self.agents_changed()
+        for c, p in family.match(sessions):
+            self.say(f"  🌳 {self.by_id[c]['title'][:40]} continues "
+                     f"{self.by_id.get(p, {}).get('title', p)[:40]}")
         self.live = live_sessions()
         snapshot(self.live, sessions)
         keep = self.selected_ids()
@@ -2080,6 +2121,7 @@ class Sessions(Gtk.Window):
 
     def show_details(self):
         self.update_actions()
+        self.show_family()
         ids = self.selected_ids()
         for c in self.d_pills.get_children():
             self.d_pills.remove(c)
@@ -2118,12 +2160,14 @@ class Sessions(Gtk.Window):
             self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
         if s["id"] in load_state()["handovers"]:
             self.d_pills.pack_start(self._pill(
-                "🤝 part 2 didn't open" if load_state()["handovers"][s["id"]].get("failed")
-                else "🤝 writing its handover", "sb-warn"),
+                {"failed": "🤝 part 2 didn't open", "checking": "🔎 handover being checked"}.get(
+                    "failed" if load_state()["handovers"][s["id"]].get("failed")
+                    else load_state()["handovers"][s["id"]].get("phase"), "🤝 writing its handover"),
+                "sb-warn"),
                                     False, False, 0)
         c = context.read(s["path"])
         if c and c["pct"] is not None and c["pct"] >= 80:
-            self.d_pills.pack_start(self._pill(f"{c['pct']:.0f}% full", "sb-warn"), False, False, 0)
+            self.d_pills.pack_start(self._pill(f"{c['pct']:.0f}% full: hand over soon", "sb-warn"), False, False, 0)
         self.d_fields["Context"].set_text(
             "" if not c else f"about {c['pct']:.0f}% full ({c['tokens'] / 1000:,.0f}k of "
             f"{c['window'] / 1000:,.0f}k)" if c["pct"] is not None else
@@ -2378,6 +2422,15 @@ class Sessions(Gtk.Window):
         else:
             self.raise_one(sid)
 
+    def show_in_app(self, sid):
+        """Open a phone-connected session in the Claude app (or claude.ai in the browser)."""
+        link = claude_link(live_sessions().get(sid))
+        if not link:
+            self.say("Not in the Claude app: switch its phone connection on first.")
+            return
+        ok, msg = open_claude_link(link)
+        self.say(f"  {'🖥' if ok else '❌'} {self.by_id.get(sid, {}).get('title', sid)[:50]} — {msg}")
+
     def raise_one(self, sid):
         lv = live_sessions().get(sid)
         if not lv:
@@ -2537,6 +2590,9 @@ class Sessions(Gtk.Window):
         if open_:
             add("💬 Show as a chat here", lambda: self.show_chat(ids[0]))
             add("🖥 Show its terminal window", lambda: self.raise_one(ids[0]))
+            add("✳ Show in the Claude app", lambda: self.show_in_app(ids[0]),
+                bool(claude_link(self.live.get(ids[0]))), why="switch its phone connection on first"
+                if cl else oc)
         else:
             add("Open", self.on_open, bool(ids))
         add("📖 Read conversation   Space", self.on_read, one)
@@ -2571,6 +2627,9 @@ class Sessions(Gtk.Window):
             why=oc if not cl else "none of these is open: open one first")
         add("🤝 Hand over and continue in a new session…", self.on_handover, one and cl,
             why=oc if not cl else "select just one")
+        add("🤝 Continue from a handover file…", self.on_handover_file, one and cl,
+            why=oc if not cl else "select just one")
+        add("🌳 Family tree…", self.on_family, one, why="select just one")
         add("Fork (open a copy to try another direction)", self.on_fork, one and cl,
             why=oc if not cl else "select just one")
         add("🧹 Safe to retire?", self.on_retire, one and cl,
@@ -2617,6 +2676,8 @@ class Sessions(Gtk.Window):
                             "session: the original stays exactly as it is.", "Fork"):
             return
         ok, msg = open_session(s, fork=True)
+        if ok:
+            family.expect(s["id"], "fork", self.sessions)
         self.say(f"  🍴 fork of {s['title'][:50]} — {msg}")
 
     # ---- one message to several open sessions ------------------------------------------
@@ -2703,6 +2764,12 @@ class Sessions(Gtk.Window):
                             "\n\nThe handover file is safe. Try again?", "Try again"):
                 update_state(lambda st: st["handovers"].get(s["id"], {}).pop("failed", None))
             return
+        if pend and pend.get("phase") == "checking":
+            if self.confirm(f"A fresh session is checking the handover of “{_esc(s['title'][:60])}”.\n\n"
+                            "Open part 2 now, without waiting for the check?", "Open part 2 now"):
+                update_state(lambda st: st["handovers"].get(s["id"], {}).update(
+                    check=False, phase=""))
+            return
         if pend:
             if self.confirm(f"“{_esc(s['title'][:60])}” is already writing its handover.\n\n"
                             "Stop waiting for it? Nothing is deleted.", "Stop waiting"):
@@ -2714,7 +2781,9 @@ class Sessions(Gtk.Window):
         how = "will be asked" if s["id"] in self.live else "is closed, so it will be reopened and asked"
         if not self.confirm(
                 f"Hand over <b>{_esc(s['title'][:60])}</b>?\n\nIt {how} to write everything into "
-                "one file. When that file is complete, part 2 opens in the same folder with the "
+                "one file. " + ("A fresh session then checks it against the whole conversation. "
+                                if self.check_hand.get_active() else "") +
+                "After that, part 2 opens in the same folder with the "
                 f"same settings ({_esc(same)}), reads it, and waits for you.\n\nThis session "
                 "stays as it is. Keep Switchboard open until part 2 appears.", "Hand over"):
             return
@@ -2724,10 +2793,44 @@ class Sessions(Gtk.Window):
             ok, msg, path = handover.start(s)
             if ok:
                 update_state(lambda st: st["handovers"].__setitem__(
-                    s["id"], {"path": path, "asked": time.time()}))
+                    s["id"], {"path": path, "asked": time.time(),
+                              "check": self.check_hand.get_active()}))
             GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
             GLib.idle_add(self.show_details)
         threading.Thread(target=work, daemon=True).start()
+
+    def on_handover_file(self):
+        """Start part 2 from a handover that already exists."""
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        s = self.by_id[ids[0]]
+        d = Gtk.FileChooserDialog(title="Choose its handover file", transient_for=self,
+                                  action=Gtk.FileChooserAction.OPEN)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK)
+        f = Gtk.FileFilter()
+        f.set_name("Text files")
+        for p in ("*.md", "*.txt"):
+            f.add_pattern(p)
+        d.add_filter(f)
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if path:
+            self.continue_from(s, path)
+
+    def continue_from(self, s, path):
+        bad = handover.usable(path)
+        if bad:
+            self.say(f"  ❌ {bad}: {path}")
+            return
+        if not self.confirm(f"Open part 2 of <b>{_esc(s['title'][:60])}</b> from\n{_esc(path)}?\n\n"
+                            "It gets the old conversation too, reads the handover, and waits for you.",
+                            "Open part 2"):
+            return
+        ok, msg = handover.go_on(s, path, mine=True)
+        if ok:
+            family.expect(s["id"], "handover", self.sessions, path)
+        self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
 
     def check_handovers(self, live):
         """Open part 2 for each handover that is complete and whose session has stopped."""
@@ -2737,6 +2840,29 @@ class Sessions(Gtk.Window):
                 continue                              # working, or stopped at a question
             if not handover.ready(h["path"])[0]:
                 continue
+            if h.get("phase") == "checking":
+                r = handover.check_result(h["path"])
+                if not r:
+                    continue
+                self.say(f"  🔎 {s['title'][:50]}: handover checked, "
+                         + ("nothing missing" if r[0] == "complete" else "things added") + f" — {r[1][:100]}")
+            elif h.get("check"):
+                once = []
+
+                def begin(st, sid=sid):
+                    e = st["handovers"].get(sid)
+                    if e and not e.get("phase"):
+                        e["phase"] = "checking"
+                        once.append(1)
+                update_state(begin)
+                if once:
+                    ok, msg = handover.start_check(s, h["path"])
+                    self.say(f"  {'🔎' if ok else '❌'} {s['title'][:50]}: a fresh session is checking "
+                             f"the handover — {msg}")
+                    if not ok:                        # no check, but never a stuck handover
+                        update_state(lambda st, sid=sid: st["handovers"].get(sid, {}).update(
+                            check=False, phase=""))
+                continue
             mine = []                                   # taken once, even with two windows open
 
             def take(st):
@@ -2745,12 +2871,155 @@ class Sessions(Gtk.Window):
             update_state(take)
             if mine:
                 ok, msg = handover.go_on(s, h["path"])
+                if ok:
+                    family.expect(sid, "handover", self.sessions, h["path"])
                 if not ok:                            # keep it, with a way to try again
                     update_state(lambda st: st["handovers"].__setitem__(
                         sid, dict(h, failed=msg or "unknown reason")))
                     self.say("  Right-click the session and choose Hand over to try again.")
                 self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}. "
                          f"Handover: {h['path']}")
+
+    # ---- the family tree -----------------------------------------------------------------
+
+    def go_to(self, sid):
+        """Select a session in the list, whichever view is showing."""
+        s = self.by_id.get(sid)
+        if not s:
+            self.say("That session isn't here any more (binned, or on an unplugged drive).")
+            return
+        if self.pages.get_visible_child_name() == "chat":
+            self.pages.set_visible_child_name("list")
+        if self.agent not in ("all", agents.agent_of(s)):
+            self.set_agent("all")
+            self.fill_header()
+        want = "archived" if s["archived"] else "all"
+        for r in self.nav.get_children():
+            if r.key == want:
+                self.nav.select_row(r)
+        sel = self.view.get_selection()
+        for row in self.sort:
+            if row[C_ID] == sid:
+                sel.unselect_all()
+                sel.select_iter(row.iter)
+                self.view.scroll_to_cell(row.path, None, True, 0.4, 0)
+                return
+        self.say("It is hidden by the current search or by “Show tiny test sessions”.")
+
+    def _family_button(self, text, sid):
+        b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
+        l = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        l.set_markup(f"<small>{text} <b>{_esc(self.by_id.get(sid, {}).get('title', 'a session no longer here')[:60])}</b></small>")
+        b.add(l)
+        b.connect("clicked", lambda *_: self.go_to(sid))
+        return b
+
+    def show_family(self):
+        for c in self.d_family.get_children():
+            c.destroy()
+        ids = self.selected_ids()
+        if len(ids) != 1 or ids[0] not in self.by_id:
+            return
+        st = load_state()
+        p = family.parent(ids[0], st)
+        if p:
+            how = (family._data(st)["links"][ids[0]]).get("how")
+            self.d_family.add(self._family_button("← " + family.HOW.get(how, "Continues"), p))
+        for c in family.children(ids[0], st)[:6]:
+            self.d_family.add(self._family_button("→ Continued in", c))
+        self.d_family.show_all()
+
+    def on_family(self):
+        ids = [i for i in self.selected_ids() if i in self.by_id]
+        if len(ids) != 1:
+            return
+        sid = ids[0]
+        d = Gtk.Dialog(title="Family tree", transient_for=self, modal=False, use_header_bar=True)
+        d.set_default_size(560, 420)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=16)
+        rows = family.tree(sid)
+        if len(rows) == 1:
+            box.add(Gtk.Label(xalign=0, label="No older or newer parts are known for this session."))
+        for depth, x in rows:
+            b = self._family_button(("● " if x == sid else "") + ("↳" if depth else ""), x)
+            b.set_margin_start(22 * min(depth, 8))
+            box.add(b)
+        box.add(Gtk.Separator(margin_top=8, margin_bottom=8))
+        box.add(Gtk.Label(xalign=0, label="This session continues:"))
+        pick = Gtk.ComboBoxText()
+        pick.append("", "(nothing)")
+        for s in self.sessions[:200]:
+            if s["id"] != sid:
+                pick.append(s["id"], f"{s['title'][:60]}  ({ago(s['mtime'])})")
+        pick.set_active_id(family.parent(sid) or "")
+        msg = Gtk.Label(xalign=0)
+        msg.set_line_wrap(True)
+
+        def chosen(c):
+            p = c.get_active_id()
+            bad = family.link(sid, p) if p else family.unlink(sid)
+            msg.set_text(f"Not saved: {bad}" if bad else "Saved.")
+            self._dst = (0, None)
+            self.show_family()
+        pick.connect("changed", chosen)
+        box.add(pick)
+        box.add(msg)
+        sw = Gtk.ScrolledWindow()
+        sw.add(box)
+        d.get_content_area().pack_start(sw, True, True, 0)
+        d.show_all()
+        return d
+
+    def on_family_find(self):
+        self.say("🌳 looking for sessions that continue older ones (the first time reads every "
+                 "conversation and can take a few minutes)…")
+
+        def work():
+            try:
+                found = family.suggest(self.sessions)
+            except Exception as e:
+                GLib.idle_add(self.say, f"  ❌ couldn't look: {e}")
+                return
+            GLib.idle_add(lambda: (self.show_suggestions(found), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_suggestions(self, found):
+        if not found:
+            self.say("🌳 no new links to suggest.")
+            return
+        d = Gtk.Dialog(title="Possible family links", transient_for=self, modal=False,
+                       use_header_bar=True)
+        d.set_default_size(680, 520)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=14)
+        box.add(Gtk.Label(xalign=0, label="Surest first. Nothing is linked until you press Yes."))
+        name = lambda i: self.by_id.get(i, {}).get("title", i[:8])[:60]
+        for c, p, why in found[:60]:
+            card = Gtk.Box(spacing=8)
+            card.get_style_context().add_class("sb-card")
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(f"<b>{_esc(name(c))}</b>\ncontinues <b>{_esc(name(p))}</b>?\n"
+                         f"<small>{_esc(why)}</small>")
+            card.pack_start(l, True, True, 0)
+
+            def answer(yes, c=c, p=p, card=card):
+                bad = family.link(c, p) if yes else family.refuse(c, p)
+                if bad:
+                    self.say(f"  ❌ not linked: {bad}")
+                card.destroy()
+                self._dst = (0, None)
+                self.show_family()
+            card.pack_end(self._btn("No", None, "", lambda a=answer: a(False)), False, False, 0)
+            card.pack_end(self._btn("Yes", None, "", lambda a=answer: a(True), "suggested-action"),
+                          False, False, 0)
+            box.add(card)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.add(box)
+        d.get_content_area().pack_start(sw, True, True, 0)
+        d.show_all()
+        self._suggest_dialog = d
+        return d
 
     def on_rename(self):
         ids = [i for i in self.selected_ids() if i in self.by_id]

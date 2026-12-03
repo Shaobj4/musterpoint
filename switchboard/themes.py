@@ -55,6 +55,12 @@ THEMES = {
     "Horizon": dict(kind="dark", bg="#1c1e26", bg2="#232530", fg="#d5d8da", dim="#8d93a5", accent="#e95678", border="#3b3f52", green="#29d398", purple="#b877db", amber="#fab795", red="#e95678"),
     "Oxocarbon": dict(kind="dark", bg="#161616", bg2="#262626", fg="#f2f4f8", dim="#9aa0a8", accent="#78a9ff", border="#444444", green="#42be65", purple="#be95ff", amber="#ffe97b", red="#ee5396"),
     "Panda": dict(kind="dark", bg="#292a2b", bg2="#242526", fg="#e6e6e6", dim="#a3a6a8", accent="#19f9d8", border="#474a4c", green="#19f9d8", purple="#b084eb", amber="#ffb86c", red="#ff4b82"),
+    "Newspaper": dict(kind="light", bg="#e3dac6", bg2="#d8cdb5", fg="#262320", dim="#655d50", accent="#8a3324", border="#bfb297", green="#3f6a2c", purple="#6a4583", amber="#8a5a00", red="#a02c20"),
+    "Parchment": dict(kind="light", bg="#d8c8a4", bg2="#ccba92", fg="#2e2415", dim="#665639", accent="#7a4a12", border="#b09c72", green="#43641f", purple="#694070", amber="#825000", red="#972c1c"),
+    "Sepia": dict(kind="light", bg="#cbb795", bg2="#bfa983", fg="#2a1f12", dim="#594a33", accent="#6f3f14", border="#a08a64", green="#36561c", purple="#5c3a6b", amber="#744600", red="#8a2418"),
+    "Kraft Paper": dict(kind="light", bg="#bea684", bg2="#b29873", fg="#231a10", dim="#4d3f2c", accent="#5b2f12", border="#927a57", green="#2c4b18", purple="#4f3160", amber="#633b00", red="#7a1d14"),
+    "Evening Linen": dict(kind="light", bg="#cdc5b8", bg2="#c0b7a8", fg="#25262a", dim="#565550", accent="#2f5f78", border="#a39a8a", green="#2f5f34", purple="#5d4580", amber="#7a5200", red="#97302a"),
+    "Stone": dict(kind="light", bg="#b9b6ae", bg2="#adaaa1", fg="#1f2022", dim="#4a4a47", accent="#2c4f6e", border="#8f8c84", green="#28502d", purple="#4f3c70", amber="#654400", red="#7d2420"),
 }
 
 SYSTEM = "System (follow my desktop)"

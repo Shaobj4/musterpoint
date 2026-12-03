@@ -35,6 +35,10 @@ class Chat(Gtk.Box):
         bar.pack_start(self.state, False, False, 4)
         bar.pack_end(win._btn("Show terminal", "utilities-terminal-symbolic", "The window it really "
                               "runs in", lambda: on_terminal(self.s["id"])), False, False, 0)
+        self.app_btn = win._btn("Show in Claude app", "send-to-symbolic", "Open it in the Claude app "
+                                "or claude.ai (needs its phone connection on)",
+                                lambda: win.show_in_app(self.s["id"]))
+        bar.pack_end(self.app_btn, False, False, 0)
         self.pack_start(bar, False, False, 0)
         st = WebKit2.Settings()
         st.set_enable_javascript(True)                # for this program only:
@@ -176,6 +180,7 @@ class Chat(Gtk.Box):
         self.state.set_text(word)
         can = bool(lv) and claude
         self.row.set_sensitive(can)
+        self.app_btn.set_sensitive(bool(core.claude_link(lv)))
         sig = (word, can)
         if sig == getattr(self, "sig", None):
             return

@@ -143,11 +143,17 @@ def update(sessions, progress=None, block=False, clean=False):
     for sid in set(known) - live_ids:                        # binned / gone
         _forget(db, sid)
     db.commit()
+    # copies of other tools' chats are rewritten whole: a new time means read them afresh
+    mark = lambda s: s["path"] + (f"#{s['mtime']}#{s['size']}" if s.get("agent") else "")
     todo = [s for s in sessions if s["size"] != known.get(s["id"], ("", 0))[1]
-            or known.get(s["id"], (s["path"], 0))[0] != s["path"]]
+            or known.get(s["id"], (mark(s), 0))[0] != mark(s)]
     n = 0
     for i, s in enumerate(todo):
-        path, off = known.get(s["id"], (s["path"], 0))
+        was, off = known.get(s["id"], (mark(s), 0))
+        path = s["path"]
+        if s.get("agent") and was != mark(s):
+            _forget(db, s["id"])
+            off = 0
         if off > s["size"]:                                 # rewritten shorter (or moved)
             _forget(db, s["id"])
             off = 0
@@ -155,7 +161,7 @@ def update(sessions, progress=None, block=False, clean=False):
             new = _index_file(db, s["id"], s["path"], off)
         except OSError:
             continue
-        db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (s["id"], s["path"], new))
+        db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (s["id"], mark(s), new))
         db.commit()
         n += 1
         if progress:

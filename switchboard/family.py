@@ -1,0 +1,244 @@
+"""Which sessions grew out of which: part 2s, forks, and links you confirm yourself.
+
+Links Switchboard makes are recorded as they happen. For older sessions it only
+suggests, from what is in the files, and you say yes or no.
+"""
+
+import json
+import os
+import re
+import time
+
+from . import core
+
+SCAN = os.path.join(core.STATE, "family-scan.json")
+NAME = re.compile(r"[\w./~+-]*(?:HANDOVER|HANDOFF|TAKEOVER|PRIMER|NEXT-SESSION)[\w.+-]*\.md", re.I)
+GENERIC = {"handover.md", "handoff.md", "primer.md", "next-session.md", "takeover.md"}
+HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "Continues"}
+
+
+def _data(st=None):
+    d = (st or core.load_state()).get("family") or {}
+    return {"links": d.get("links") or {}, "no": d.get("no") or [], "expect": d.get("expect") or []}
+
+
+def parent(sid, st=None):
+    return (_data(st)["links"].get(sid) or {}).get("parent", "")
+
+
+def children(sid, st=None):
+    return [c for c, v in _data(st)["links"].items() if v.get("parent") == sid]
+
+
+def ancestors(sid, st=None):
+    """Parents, nearest first (safe even if the record were to loop)."""
+    links, out = _data(st)["links"], []
+    while True:
+        sid = (links.get(sid) or {}).get("parent")
+        if not sid or sid in out:
+            return out
+        out.append(sid)
+
+
+def tree(sid, st=None):
+    """[(depth, id)] for sid's whole family, oldest first."""
+    up = ancestors(sid, st)
+    links = _data(st)["links"]
+    kids = {}
+    for c, v in links.items():
+        kids.setdefault(v.get("parent"), []).append((v.get("when", 0), c))
+    out, todo, seen = [], [(0, up[-1] if up else sid)], set()
+    while todo:
+        d, x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        out.append((d, x))
+        todo += [(d + 1, c) for _w, c in sorted(kids.get(x, []), reverse=True)]
+    return out
+
+
+def link(child, par, how="you"):
+    """Record it. Returns a problem or ""."""
+    bad = []
+
+    def put(st):
+        d = _data(st)
+        if child == par:
+            bad.append("a session can't continue itself")
+        elif child in ancestors(par, st):
+            bad.append("that would make a loop: the other one already continues this one")
+        else:
+            d["links"][child] = {"parent": par, "how": how, "when": time.time()}
+            st["family"] = d
+    core.update_state(put)
+    return bad[0] if bad else ""
+
+
+def unlink(child):
+    def put(st):
+        d = _data(st)
+        d["links"].pop(child, None)
+        st["family"] = d
+    core.update_state(put)
+
+
+def refuse(child, par):
+    def put(st):
+        d = _data(st)
+        if f"{child}|{par}" not in d["no"]:
+            d["no"].append(f"{child}|{par}")
+        st["family"] = d
+    core.update_state(put)
+
+
+def expect(par, how, sessions, key=""):
+    """Something was just started from par: recognise it when it appears."""
+    def put(st):
+        d = _data(st)
+        d["expect"] = [e for e in d["expect"] if time.time() - e["when"] < 2 * 86400][-20:]
+        d["expect"].append({"parent": par, "how": how, "key": key, "when": time.time(),
+                            "known": [s["id"] for s in sessions]})
+        st["family"] = d
+    core.update_state(put)
+
+
+def _first_texts(path, n=1):
+    out = []
+    try:
+        with open(path, "rb") as fh:
+            for e in core._lines(fh, 0, 2 * 1024 * 1024):
+                t = core._prompt_text(e)
+                if t:
+                    out.append(t)
+                    if len(out) >= n:
+                        break
+    except OSError:
+        pass
+    return out
+
+
+def match(sessions):
+    """Link sessions that have appeared since expect(). Returns [(child, parent)]."""
+    ex = _data()["expect"]
+    if not ex:
+        return []
+    by, done, made = {s["id"]: s for s in sessions}, [], []
+    for e in ex:
+        for s in sessions:
+            if s["id"] in e["known"] or s.get("agent", "claude") != "claude" or parent(s["id"]):
+                continue
+            if e["how"] == "handover":
+                hit = any(e["key"] in t for t in _first_texts(s["path"]))
+            else:                                    # a fork starts with the same words
+                p = by.get(e["parent"])
+                hit = bool(p) and s.get("first_prompt") and s["first_prompt"] == p.get("first_prompt") \
+                    and s.get("cwd") == p.get("cwd")
+            if hit:
+                if not link(s["id"], e["parent"], e["how"]):
+                    made.append((s["id"], e["parent"]))
+                done.append(e)
+                break
+    if done:
+        def put(st):
+            d = _data(st)
+            d["expect"] = [e for e in d["expect"] if e not in done]
+            st["family"] = d
+        core.update_state(put)
+    return made
+
+
+# ---- suggestions for older sessions ------------------------------------------------------
+
+def _scan_one(path):
+    """When it began and ended, handover files its first words name, and ones it wrote."""
+    out = {"start": "", "end": "", "first": [], "wrote": []}
+    n = 0
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for l in fh:
+            if '"timestamp"' in l:
+                m = re.search(r'"timestamp":\s*"([^"]{19,30})"', l)
+                if m:
+                    out["start"] = out["start"] or m[1]
+                    out["end"] = m[1]
+            if (n >= 3 or '"user"' not in l) and not ('"tool_use"' in l and NAME.search(l)):
+                continue
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if d.get("type") == "user" and n < 3:
+                t = core._prompt_text(d)
+                if t:
+                    n += 1
+                    out["first"] += NAME.findall(t)[:5]
+            elif d.get("type") == "assistant":
+                for b in (d.get("message") or {}).get("content") or []:
+                    if not isinstance(b, dict) or b.get("type") != "tool_use":
+                        continue
+                    i = b.get("input") or {}
+                    if b.get("name") == "Write":
+                        m = NAME.search(str(i.get("file_path") or ""))
+                        if m:
+                            out["wrote"].append(m[0])
+                    elif b.get("name") == "Bash":
+                        c = str(i.get("command") or "")
+                        out["wrote"] += [m[1] for m in re.finditer(
+                            r"(?:>\s*|tee\s+|open\(\s*[\"'])(" + NAME.pattern + ")", c, re.I)]
+    out["first"], out["wrote"] = sorted(set(out["first"])), sorted(set(out["wrote"]))[:60]
+    return out
+
+
+def suggest(sessions, progress=None):
+    """[(child, parent, why)] not yet answered, surest first. Reads every conversation the
+    first time; afterwards only those that changed."""
+    try:
+        with open(SCAN) as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = {}
+    mine = [s for s in sessions if s.get("agent", "claude") == "claude" and not core.is_small(s)]
+    info = {}
+    for n, s in enumerate(mine):
+        c = cache.get(s["id"])
+        if not c or c.get("size") != s["size"]:
+            try:
+                c = dict(_scan_one(s["path"]), size=s["size"])
+            except OSError:
+                continue
+        info[s["id"]] = c
+        if progress:
+            progress(n + 1, len(mine))
+    core._private_dir(core.STATE)
+    core.atomic_write(SCAN, json.dumps(info), 0o600)
+    d = _data()
+    real = lambda p: os.path.realpath(os.path.expanduser(p)) if p.startswith(("/", "~")) else ""
+    out = []
+    for s in mine:
+        a = info.get(s["id"])
+        if not a or s["id"] in d["links"]:
+            continue
+        best = None
+        for o in mine:
+            b = info.get(o["id"])
+            if not b or o["id"] == s["id"] or not a["start"] or b["start"] >= a["start"] \
+                    or f"{s['id']}|{o['id']}" in d["no"] or s["id"] in ancestors(o["id"]):
+                continue
+            wrote = {real(p) for p in b["wrote"]} - {""}
+            names = {os.path.basename(p).lower() for p in b["wrote"]} - GENERIC
+            for f in a["first"]:
+                if real(f) and real(f) in wrote:
+                    score, why = 3, f"Its first message names {os.path.basename(f)}, which the older one wrote"
+                elif os.path.basename(f).lower() in names:
+                    score, why = 2, f"Its first message names a file called {os.path.basename(f)}, like one the older one wrote"
+                else:
+                    continue
+                if not best or (score, b["end"]) > best[0]:
+                    best = ((score, b["end"]), o["id"], why)
+            if o.get("cwd") == s.get("cwd") and len(s["title"]) > 12 and \
+                    s["title"].lower()[:40] == o["title"].lower()[:40]:
+                if not best or (1, b["end"]) > best[0]:
+                    best = ((1, b["end"]), o["id"], "Same name and folder, and it started later")
+        if best:
+            out.append((best[0][0], s["id"], best[1], best[2]))
+    return [(c, p, w) for _n, c, p, w in sorted(out, reverse=True)]

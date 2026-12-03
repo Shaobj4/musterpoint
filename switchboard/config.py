@@ -53,6 +53,8 @@ DEFAULTS = {
     "whisper_bin": "",
     "whisper_model": "",
     "whisper_device": "cpu",
+    # "Show in the Claude app": "browser" opens claude.ai, "app" opens the desktop app.
+    "claude_links": "browser",
     # The private phone page (off unless switched on in the menu) listens on this port.
     "phone_port": 8788,
     # Topic groups the local model sorts sessions into: name -> short hint.
