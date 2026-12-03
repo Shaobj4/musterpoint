@@ -39,19 +39,25 @@ def connect():
         db.executescript("DROP TABLE msgids; DELETE FROM usage; DELETE FROM msgs; "
                          "DELETE FROM files; "
                          "CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);")
-        db.execute("PRAGMA user_version = 3")
+        db.execute("PRAGMA user_version = 4")
+        db.commit()
+    elif version == 3:           # messages that begin with "<" were left out: read the text
+        db.executescript("DELETE FROM msgs; DELETE FROM files;")      # again (counts stay)
+        db.execute("PRAGMA user_version = 4")
         db.commit()
     return db
 
 
 def _clean_old(db, force=False):
     """Once, under the index lock: hide secrets already stored, then really erase them."""
-    if force or db.execute("PRAGMA user_version").fetchone()[0] == 2:
+    was = db.execute("PRAGMA user_version").fetchone()[0]
+    if force or was == 2:
         hits = [(r, i) for i, t in db.execute("SELECT rowid, text FROM msgs")
                 for r in [redact(t)] if r != t]
         db.executemany("UPDATE msgs SET text=? WHERE rowid=?", hits)
         db.execute("INSERT INTO msgs(msgs) VALUES('optimize')")
-        db.execute("PRAGMA user_version = 3")
+        if was == 2:
+            db.execute("PRAGMA user_version = 3")
         db.commit()
         db.execute("VACUUM")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -91,8 +97,10 @@ def _index_file(db, sid, path, start):
             e = json.loads(raw)
         except ValueError:
             continue
+        if not isinstance(e, dict) or not isinstance(e.get("message"), dict):
+            continue
         ts = e.get("timestamp", "")
-        msg = e.get("message", {})
+        msg = e["message"]
         if e.get("type") == "user":
             t = _prompt_text(e)
             if t:
@@ -101,7 +109,7 @@ def _index_file(db, sid, path, start):
         for x in msg.get("content") or []:
             if not isinstance(x, dict):
                 continue
-            if x.get("type") == "text" and x.get("text", "").strip():
+            if x.get("type") == "text" and str(x.get("text") or "").strip():
                 rows.append((sid, "claude", ts, redact(x["text"])))
             elif x.get("type") == "tool_use":
                 rows.append((sid, "tool", ts,

@@ -30,7 +30,7 @@ import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
-from . import (activity, agents, claims, context, family, handover, mic, nextmsg, retire,   # noqa: E402
+from . import (activity, agents, claims, context, family, handover, mic, nextmsg, pickup, retire,   # noqa: E402
                todo)
 from .badges import badge                      # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
@@ -67,6 +67,7 @@ CSS = b"""
 .sb-count      { opacity: 0.6; font-size: 9pt; }
 .sb-card       { background-color: alpha(currentColor, 0.05); border-radius: 10px; padding: 12px;
                  margin: 6px 14px; }
+.sb-hands      { background-color: alpha(currentColor, 0.06); border-bottom: 1px solid alpha(currentColor, 0.15); }
 .sb-needsnow   { border-left: 4px solid #e3b341; }
 .sb-summary    { background-color: alpha(#a371f7, 0.07); border: 1px solid alpha(#a371f7, 0.28);
                  border-radius: 10px; padding: 12px; }
@@ -176,6 +177,12 @@ class Sessions(Gtk.Window):
         self.banner.connect("response", self.on_banner)
         self.banner.set_no_show_all(True)
         root.pack_start(self.banner, False, False, 0)
+        # every handover under way, and how the last ones ended
+        self.hand_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.hand_box.get_style_context().add_class("sb-hands")
+        self.hand_box.set_no_show_all(True)
+        self.hand_done, self._hand_sig = [], None
+        root.pack_start(self.hand_box, False, False, 0)
 
         # list | details, above the activity log — all draggable
         self.vpane = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
@@ -1093,7 +1100,7 @@ class Sessions(Gtk.Window):
         self.rebuild_nav()
 
     CLAIM_WORDS = {"queued": "⏳ waiting for its session to be open and free",
-                   "asked": "🔎 sent, no reply yet", "received": "✅ answer received",
+                   "sending": "✉ being sent", "asked": "🔎 sent, no reply yet", "received": "✅ answer received",
                    "confirmed": "✅ session checked it", "cannot_check": "❔ can't be checked",
                    "my_word": "✋ marked done by you", "not_done": "❌ not done"}
 
@@ -1188,7 +1195,7 @@ class Sessions(Gtk.Window):
                 self.todo_verdict(c, v, ev)
             self.say(f"  {self.CLAIM_WORDS[v]}: {c['item'][:60]} — {ev[:90]}")
         if not getattr(self, "_claims_busy", False) and any(
-                c["state"] == "queued" for c in claims.all_claims().values()):
+                c["state"] in ("queued", "sending") for c in claims.all_claims().values()):
             self._claims_busy = True
 
             def work():
@@ -2008,6 +2015,7 @@ class Sessions(Gtk.Window):
             row[C_MTIME], row[C_BYTES] = s["mtime"], float(s["size"])
             row[C_TITLE_MK] = self.title_markup(s)
         self.show_details()
+        self.build_index_async()                      # so search and Usage have the new words too
 
     def check_summaries(self):
         """Redraw what shows summaries when the helper has written a new one. Waits while
@@ -2242,7 +2250,8 @@ class Sessions(Gtk.Window):
             self.d_pills.pack_start(self._pill("closed", "sb-closed"), False, False, 0)
         if s["id"] in load_state()["handovers"]:
             self.d_pills.pack_start(self._pill(
-                {"failed": "🤝 part 2 didn't open", "checking": "🔎 handover being checked"}.get(
+                {"failed": "🤝 handover needs you", "checking": "🔎 handover being checked",
+                 "queued": "⏳ handover queued", "asking": "✉ being asked"}.get(
                     "failed" if load_state()["handovers"][s["id"]].get("failed")
                     else load_state()["handovers"][s["id"]].get("phase"), "🤝 writing its handover"),
                 "sb-warn"),
@@ -2590,11 +2599,29 @@ class Sessions(Gtk.Window):
                 "there. Your own files are not moved. You can move them back the same "
                 "way.", "Move"):
             return
-        live = live_sessions()
-        for i in ids:
-            ok, msg = rehome(self.by_id[i], target, live)
-            self.say(f"  {'📁' if ok else '❌'} {self.by_id[i]['title'][:60]} — {msg}")
-        self.reload()
+        self.move_files(ids, lambda s, live: rehome(s, target, live), "📁")
+
+    def move_files(self, ids, fn, mark):
+        """Move each session's files in the background: some are many gigabytes."""
+        if getattr(self, "_moving", False):
+            self.say("Still moving the last ones: try again when that has finished.")
+            return
+        self._moving = True
+        todo = [self.by_id[i] for i in ids]
+
+        def work():
+            try:
+                live = live_sessions()
+                for s in todo:
+                    try:
+                        ok, msg = fn(s, live)
+                    except Exception as e:
+                        ok, msg = False, str(e)
+                    GLib.idle_add(self.say, f"  {mark if ok else '❌'} {s['title'][:60]} — {msg}")
+            finally:
+                self._moving = False
+                GLib.idle_add(lambda: (self.reload(), False)[1])     # once, not forever
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- keys --------------------------------------------------------------------------
 
@@ -2721,6 +2748,8 @@ class Sessions(Gtk.Window):
             any(i in self.live for i in ids) and cl,
             why=oc if not cl else "none of these is open: open one first")
         add("🤝 Hand over and continue in a new session…", lambda: self.on_handover(), one and cl,
+            why=oc if not cl else "select just one")
+        add("▶ Pick up the next step it names…", lambda: self.on_pickup(), one and cl,
             why=oc if not cl else "select just one")
         add("🌳 Family tree…", self.on_family, one, why="select just one")
         add("Fork (open a copy to try another direction)", self.on_fork, one and cl,
@@ -2920,9 +2949,11 @@ class Sessions(Gtk.Window):
         s = self.by_id[ids[0]]
         pend = load_state()["handovers"].get(s["id"])
         if pend and pend.get("failed"):
-            if self.confirm(f"Part 2 of “{_esc(s['title'][:60])}” didn't open:\n{_esc(pend['failed'])}"
-                            "\n\nThe handover file is safe. Try again?", "Try again"):
-                update_state(lambda st: st["handovers"].get(s["id"], {}).pop("failed", None))
+            what = ("couldn't be asked for its handover" if pend.get("stage") == "ask"
+                    else "has its handover, but part 2 didn't open")
+            if self.confirm(f"“{_esc(s['title'][:60])}” {what}:\n{_esc(pend['failed'])}"
+                            "\n\nNothing is lost. Try again?", "Try again"):
+                self.hand_again(s["id"])
             return
         if pend and pend.get("phase") == "checking":
             if self.confirm(f"A fresh session is checking the handover of “{_esc(s['title'][:60])}”.\n\n"
@@ -2931,10 +2962,9 @@ class Sessions(Gtk.Window):
                     check=False, phase=""))
             return
         if pend:
-            if self.confirm(f"“{_esc(s['title'][:60])}” is already writing its handover.\n\n"
+            if self.confirm(f"“{_esc(s['title'][:60])}” is already being handed over.\n\n"
                             "Stop waiting for it? Nothing is deleted.", "Stop waiting"):
-                update_state(lambda st: st["handovers"].pop(s["id"], None))
-                self.say(f"  🤝 no longer waiting for {s['title'][:50]}")
+                self.hand_stop(s["id"])
             return
         o = handover.settings_of(s["path"])
         same = " · ".join(v for v in (o["model"], o["effort"], o["permission"]) if v) or "defaults"
@@ -2945,17 +2975,172 @@ class Sessions(Gtk.Window):
         if a["file"]:
             self.continue_from(s, a["file"], a["notes"])
             return
+        path = handover.new_file(s)
+        update_state(lambda st: st["handovers"].__setitem__(
+            s["id"], {"path": path, "asked": time.time(), "phase": "queued",
+                      "check": a["check"], "notes": a["notes"]}))
         self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
+        self.ask_handovers(live_sessions())
+        self.show_details()
+
+    def ask_handovers(self, live):
+        """Ask each session in the queue, as soon as it is free. Nothing is ever dropped: it
+        stays in the queue, with the reason, until it is asked or you stop it."""
+        todo = [(sid, h) for sid, h in load_state()["handovers"].items()
+                if h.get("phase") == "queued" and not h.get("failed") and sid in self.by_id]
+        for sid, h in todo:
+            lv = live.get(sid)
+            why = ("it is working" if lv and lv["status"] in WORKING else
+                   "it is asking you something: answer it first" if lv and lv["status"] == "waiting" else "")
+            if why:
+                self.hand_note(sid, why=why)
+        todo = [(sid, h) for sid, h in todo if sid not in live or live[sid]["status"] not in
+                WORKING + ("waiting",)]
+        self.show_hands(live)
+        if not todo or getattr(self, "_asking", False):
+            return
+        self._asking = True
 
         def work():
-            ok, msg, path = handover.start(s)
-            if ok:
-                update_state(lambda st: st["handovers"].__setitem__(
-                    s["id"], {"path": path, "asked": time.time(),
-                              "check": a["check"], "notes": a["notes"]}))
-            GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
-            GLib.idle_add(self.show_details)
+            try:
+                for sid, h in todo:
+                    self.ask_one(dict(self.by_id[sid]), h)
+            except Exception as e:
+                GLib.idle_add(self.say, f"  ❌ handover: {e}")
+            finally:
+                self._asking = False
+                GLib.idle_add(lambda: (self.show_hands(), self.show_details(), False)[2])
         threading.Thread(target=work, daemon=True).start()
+
+    def ask_one(self, s, h):
+        """(in the background) Ask one session; two windows can't both do it."""
+        sid, mine = s["id"], []
+
+        def take(st):
+            e = st["handovers"].get(sid)
+            if e and e.get("phase") == "queued" and not e.get("failed"):
+                e.update(phase="asking", asked=time.time())
+                mine.append(1)
+        update_state(take)
+        if not mine:
+            return
+        live = live_sessions()
+        stop = handover.never(s, live.get(sid))
+        try:
+            ok, msg = (False, stop) if stop else handover.start(s, live, h["path"])[:2]
+        except Exception as e:
+            ok, msg = False, str(e)
+
+        def put(st):
+            e = st["handovers"].get(sid)
+            if not e or e.get("phase") != "asking":
+                return                                # you stopped it meanwhile
+            if ok:
+                e.update(phase="", asked=time.time(), why="")
+            elif sid in live and not stop:
+                e.update(phase="queued", why=msg)     # busy just now: later
+            else:
+                e.update(phase="queued", failed=msg, stage="ask")
+        update_state(put)
+        if ok or stop or sid not in live:
+            GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
+
+    def hand_note(self, sid, **what):
+        h = load_state()["handovers"].get(sid, {})
+        if any(h.get(k) != v for k, v in what.items()):
+            update_state(lambda st: st["handovers"][sid].update(what) if sid in st["handovers"] else None)
+
+    def hand_stop(self, sid):
+        update_state(lambda st: st["handovers"].pop(sid, None))
+        self.say(f"  🤝 no longer waiting for {self.by_id.get(sid, {}).get('title', sid[:8])[:50]}")
+        self.show_hands()
+        self.show_details()
+
+    def hand_again(self, sid):
+        """Try the step that failed once more."""
+        def put(st):
+            h = st["handovers"].get(sid)
+            if h:
+                h.pop("failed", None)
+                if h.pop("stage", "") == "ask":
+                    h.update(phase="queued", why="")
+        update_state(put)
+        self.check_handovers(live_sessions())
+        self.show_details()
+
+    def hand_ask_again(self, sid):
+        """It stopped without finishing the file: ask for it once more."""
+        update_state(lambda st: st["handovers"][sid].update(phase="queued", why="")
+                     if sid in st["handovers"] else None)
+        self.ask_handovers(live_sessions())
+        self.show_details()
+
+    def hand_skip(self, sid):
+        update_state(lambda st: st["handovers"].get(sid, {}).update(check=False, phase=""))
+        self.check_handovers(live_sessions())
+        self.show_details()
+
+    def hand_end(self, sid, text):
+        """Show how a handover ended, until you dismiss it."""
+        self.hand_done = [x for x in self.hand_done if x[0] != sid][-4:] + [(sid, text)]
+        self.show_hands()
+
+    def hand_rows(self, live):
+        """[(text, [(button, action)])] for every handover under way."""
+        rows = []
+        for sid, h in load_state()["handovers"].items():
+            t = f"“{self.by_id.get(sid, {}).get('title', sid[:8])[:50]}”"
+            stop = ("Stop", lambda sid=sid: self.hand_stop(sid))
+            phase, lv = h.get("phase"), live.get(sid)
+            if sid not in self.by_id:
+                rows.append((f"🤝 {t}: its conversation can't be found just now (an unplugged drive?)", [stop]))
+            elif h.get("failed"):
+                what = "couldn't be asked" if h.get("stage") == "ask" else "part 2 didn't open"
+                rows.append((f"❌ {t}: {what}. {h['failed']}",
+                             [("Try again", lambda sid=sid: self.hand_again(sid)), stop]))
+            elif phase == "queued":
+                rows.append((f"⏳ {t}: will be asked for its handover as soon as it is free"
+                             + (f" ({h['why']})" if h.get("why") else ""), [stop]))
+            elif phase == "checking":
+                rows.append((f"🔎 {t}: handover written. A fresh session is checking it, then part 2 opens",
+                             [("Open part 2 now", lambda sid=sid: self.hand_skip(sid)), stop]))
+            elif phase == "asking" and time.time() - h["asked"] < 90:
+                rows.append((f"✉ {t}: asking for its handover…", [stop]))
+            elif (not lv or lv["status"] == "idle") and time.time() - h["asked"] > 90 \
+                    and not handover.ready(h["path"])[0] and "settle" not in handover.ready(h["path"])[1]:
+                rows.append((f"❔ {t}: has stopped, but its handover isn't finished "
+                             f"({handover.ready(h['path'])[1]})",
+                             [("Ask again", lambda sid=sid: self.hand_ask_again(sid)), stop]))
+            elif lv and lv["status"] == "waiting":
+                rows.append((f"⏳ {t}: is asking you something before it can finish its handover", [stop]))
+            else:
+                rows.append((f"✍ {t}: writing its handover. Part 2 opens when it is finished", [stop]))
+        for sid, text in self.hand_done:
+            rows.append((text, [("Dismiss", lambda sid=sid: (
+                setattr(self, "hand_done", [x for x in self.hand_done if x[0] != sid]),
+                self.show_hands()))]))
+        return rows
+
+    def show_hands(self, live=None):
+        rows = self.hand_rows(self.live if live is None else live)
+        sig = [(t, [b for b, _f in bs]) for t, bs in rows]
+        if sig == self._hand_sig:
+            return
+        self._hand_sig = sig
+        for c in self.hand_box.get_children():
+            c.destroy()
+        for text, buttons in rows:
+            row = Gtk.Box(spacing=8, margin_start=12, margin_end=8, margin_top=4, margin_bottom=4)
+            l = Gtk.Label(xalign=0, label=text)
+            l.set_line_wrap(True)
+            row.pack_start(l, True, True, 0)
+            for name, fn in reversed(buttons):
+                b = self._btn(name, None, "", fn)
+                b.set_valign(Gtk.Align.CENTER)
+                row.pack_end(b, False, False, 0)
+            row.show_all()
+            self.hand_box.add(row)
+        self.hand_box.set_visible(bool(rows))
 
     def continue_from(self, s, path, notes=""):
         bad = handover.usable(path)
@@ -2966,12 +3151,15 @@ class Sessions(Gtk.Window):
         if ok:
             family.expect(s["id"], "handover", self.sessions, path)
         self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
+        self.hand_end(s["id"], f"{'✅' if ok else '❌'} “{s['title'][:50]}”: part 2 "
+                      + ("has opened" if ok else f"didn't open. {msg}"))
 
     def check_handovers(self, live):
         """Open part 2 for each handover that is complete and whose session has stopped."""
+        self.ask_handovers(live)
         for sid, h in load_state()["handovers"].items():
             s = self.by_id.get(sid)
-            if not s or h.get("failed") or (sid in live and live[sid]["status"] != "idle"):
+            if not s or h.get("failed") or h.get("phase") == "queued" or (sid in live and live[sid]["status"] != "idle"):
                 continue                              # working, or stopped at a question
             if not handover.ready(h["path"])[0]:
                 continue
@@ -2991,7 +3179,10 @@ class Sessions(Gtk.Window):
                         once.append(1)
                 update_state(begin)
                 if once:
-                    ok, msg = handover.start_check(s, h["path"])
+                    try:
+                        ok, msg = handover.start_check(s, h["path"])
+                    except Exception as e:
+                        ok, msg = False, str(e)
                     self.say(f"  {'🔎' if ok else '❌'} {s['title'][:50]}: a fresh session is checking "
                              f"the handover — {msg}")
                     if not ok:                        # no check, but never a stuck handover
@@ -3005,15 +3196,97 @@ class Sessions(Gtk.Window):
                     mine.append(1)
             update_state(take)
             if mine:
-                ok, msg = handover.go_on(s, h["path"], h.get("notes") or "")
+                try:                                  # whatever goes wrong, it isn't forgotten
+                    ok, msg = handover.go_on(s, h["path"], h.get("notes") or "")
+                except Exception as e:
+                    ok, msg = False, str(e)
                 if ok:
                     family.expect(sid, "handover", self.sessions, h["path"])
                 if not ok:                            # keep it, with a way to try again
                     update_state(lambda st: st["handovers"].__setitem__(
-                        sid, dict(h, failed=msg or "unknown reason")))
-                    self.say("  Right-click the session and choose Hand over to try again.")
+                        sid, dict(h, failed=msg or "unknown reason", stage="open")))
+                else:
+                    self.hand_end(sid, f"✅ “{s['title'][:50]}”: part 2 has opened in a new window")
                 self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}. "
                          f"Handover: {h['path']}")
+        self.show_hands(live)
+
+    # ---- pick up the next step --------------------------------------------------------
+
+    def on_pickup(self, sid=None):
+        """Offer what the session's last message says to do next. Nothing starts without Yes."""
+        ids = [sid] if sid else [i for i in self.selected_ids() if i in self.by_id]
+        s = self.by_id.get(ids[0]) if len(ids) == 1 else None
+        if not s:
+            self.say("Select one session first.")
+            return
+        steps = pickup.steps(s)
+        d = Gtk.Dialog(title="Pick up the next step", transient_for=self, modal=True, use_header_bar=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.set_default_size(640, 380)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+
+        def label(markup):
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            l.set_selectable(True)
+            l.set_can_focus(False)
+            l.set_markup(markup)
+            return l
+        box.add(label(f"<b>{_esc(s['title'][:80])}</b>"))
+        go, picks = None, []
+        if not steps:
+            box.add(label("Its last message doesn't name a next step Switchboard can read.\n"
+                          "<small>It looks for a command, or a line like “Read /folder/HANDOVER.md”.</small>"))
+        else:
+            go = d.add_button("Yes", Gtk.ResponseType.OK)
+            go.get_style_context().add_class("suggested-action")
+            box.add(label("Its last message says to do this. Nothing happens until you press the button."))
+        for st in steps:
+            r = Gtk.RadioButton.new_from_widget(picks[0][0] if picks else None)
+            o = None if st["kind"] == "type" else pickup.options(s, st)
+            what = ("Type this in a new terminal. <b>It won't run until you press Enter there</b>"
+                    if o is None else "Start a new session" + (
+                        f" ({_esc(' · '.join(v for v in (o.get('model'), o.get('effort'), o.get('permission')) if v))})"
+                        if any(o.get(k) for k in ("model", "effort", "permission")) else ""))
+            where = short_dir(o["cwd"] if o else st["cwd"])
+            msg = st["show"] if o is None else o.get("message") or "(no first message)"
+            r.add(label(f"{what}\n<small>in {_esc(where)}</small>\n<tt>{_esc(msg[:900])}</tt>"
+                        + ("…" if len(msg) > 900 else "")
+                        + ("\n⚠ <b>It turns off Claude's permission checks</b>"
+                           if pickup.skips_checks(st) else "")))
+            box.add(r)
+            picks.append((r, st))
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.add(box)
+        d.get_content_area().pack_start(sw, True, True, 0)
+
+        def update(*_):
+            st = next(x for r, x in picks if r.get_active())
+            go.set_label("Open the terminal" if st["kind"] == "type" else "Start it")
+        for r, _st in picks:
+            r.connect("toggled", lambda r: r.get_active() and update())
+        if picks:
+            update()
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        st = next((x for r, x in picks if r.get_active()), None)
+        d.destroy()
+        if not ok or not st:
+            return
+        try:
+            done, msg = pickup.do(s, st)
+        except Exception as e:
+            done, msg = False, str(e)
+        if done and st["kind"] == "read":
+            family.expect(s["id"], "handover", self.sessions, st["file"])
+        self.say(f"  {'▶' if done else '❌'} {s['title'][:50]}: next step — {msg}")
+        self.hand_end(s["id"], f"{'✅' if done else '❌'} “{s['title'][:50]}”: " + (
+            ("the command is typed in a new terminal. Press Enter there to run it"
+             if st["kind"] == "type" else "a new session has opened with its next step")
+            if done else f"the next step didn't start. {msg}"))
 
     # ---- the family tree -----------------------------------------------------------------
 
@@ -3205,12 +3478,11 @@ class Sessions(Gtk.Window):
             return
         on = not all(self.by_id[i]["archived"] for i in ids)
 
-        if not on:
-            for i in ids:
-                if self.by_id[i].get("in_archive"):
-                    ok, msg = unarchive_files(i)
-                    self.say(f"  🗄 {self.by_id[i]['title'][:50]} — "
-                             + ("files moved back into Claude's list" if ok else msg))
+        away = [i for i in ids if self.by_id[i].get("in_archive")] if not on else []
+        if away:
+            self.move_files(away, lambda s, _live: (lambda ok, msg: (
+                ok, "files moved back into Claude's list" if ok else msg))(
+                    *unarchive_files(s["id"])), "🗄")
 
         def fn(st):
             a = set(st["archived"])
@@ -3233,11 +3505,7 @@ class Sessions(Gtk.Window):
                 "in Switchboard (Archived). Opening or Unarchive moves them back.",
                 "Archive and move"):
             return
-        live = live_sessions()
-        for i in ids:
-            ok, msg = archive_files(self.by_id[i], live)
-            self.say(f"  🗄 {self.by_id[i]['title'][:50]} — {msg}")
-        self.reload()
+        self.move_files(ids, archive_files, "🗄")
 
     def on_group(self, g):
         ids = [i for i in self.selected_ids() if i in self.by_id]
@@ -3299,11 +3567,7 @@ class Sessions(Gtk.Window):
                             f"Bin?\n\n{listing}\n\nYou can restore them for {BIN_DAYS} days. "
                             "After that they are deleted for good.", "Move to Bin", True):
             return
-        live = live_sessions()
-        for i in ids:
-            ok, msg = move_to_bin(self.by_id[i], live)
-            self.say(f"  {'🗑' if ok else '❌'} {self.by_id[i]['title'][:60]} — {msg}")
-        self.reload()
+        self.move_files(ids, move_to_bin, "🗑")
 
     def show_bin(self):
         d = Gtk.Dialog(title="Bin", transient_for=self, modal=True, use_header_bar=True)

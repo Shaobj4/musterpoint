@@ -14,7 +14,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, Gdk, GLib, WebKit2      # noqa: E402
 
-from . import activity, agents, core, handover, mic    # noqa: E402
+from . import activity, agents, core, handover, mic, pickup    # noqa: E402
 from .reader import Reader, build_html, render, _hex   # noqa: E402
 
 FIRST = 3 * 1024 * 1024           # how much of a long conversation to show at first
@@ -40,6 +40,13 @@ class Chat(Gtk.Box):
                                 lambda: win.show_in_app(self.s["id"]))
         bar.pack_end(self.app_btn, False, False, 0)
         bar.pack_end(self.view_button(), False, False, 0)
+        self.next_btn = win._btn("Next step…", "media-playback-start-symbolic", "Its last message "
+                                 "names something to do next: look at it, then say yes or no",
+                                 lambda: win.on_pickup(self.s["id"]), "suggested-action")
+        self.next_btn.show_all()
+        self.next_btn.set_no_show_all(True)
+        self.next_btn.hide()
+        self.next_sig = None
         self.files_btn = Gtk.ToggleButton(label="Files")
         self.files_btn.set_tooltip_text("What this session made, with a preview")
         self.files_btn.connect("toggled", lambda *_: self.on_files())
@@ -69,7 +76,11 @@ class Chat(Gtk.Box):
         self.pack_start(self.now, False, False, 2)
         self.note = Gtk.Label(xalign=0, margin_start=12, margin_end=12)
         self.note.set_line_wrap(True)
-        self.pack_start(self.note, False, False, 2)
+        line = Gtk.Box(spacing=6)                     # not in the top bar: the title needs the room
+        line.pack_start(self.note, True, True, 0)
+        self.next_btn.set_margin_end(8)
+        line.pack_end(self.next_btn, False, False, 0)
+        self.pack_start(line, False, False, 2)
         row = Gtk.Box(spacing=6, margin=8)
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
                                  top_margin=6, bottom_margin=6, accepts_tab=False)
@@ -146,7 +157,7 @@ class Chat(Gtk.Box):
 
     def get_text(self):
         b = self.text.get_buffer()
-        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip("\n").rstrip()
 
     # ---- showing ---------------------------------------------------------------------
 
@@ -298,6 +309,7 @@ class Chat(Gtk.Box):
             "waiting": "⏳ needs you"}.get(lv["status"], "open")
         self.state.set_text(word)
         self.show_doing(lv)
+        self.look_next(lv, claude)
         can = bool(lv) and claude
         self.row.set_sensitive(can)
         self.app_btn.set_sensitive(bool(core.claude_link(lv)))
@@ -312,6 +324,31 @@ class Chat(Gtk.Box):
             f"You can read it here. Reply in its terminal ({agents.NAMES[agents.agent_of(self.s)]})."
             if not claude else "")
 
+    def look_next(self, lv, claude):
+        """Show the Next step button when the last message names one (read once per change)."""
+        busy = bool(lv) and lv.get("status") in core.WORKING
+        s = next((x for x in self.win.sessions if x["id"] == self.s["id"]), self.s)
+        try:
+            sig = (s["id"], busy, claude, os.path.getsize(s["path"]))
+        except OSError:
+            return
+        if sig == self.next_sig:
+            return
+        if not self.next_sig or sig[0] != self.next_sig[0]:
+            self.next_btn.hide()
+        self.next_sig = sig
+        if busy or not claude:
+            self.next_btn.hide()
+            return
+
+        def work():
+            try:
+                found = bool(pickup.steps(s))
+            except Exception:
+                found = False
+            GLib.idle_add(lambda: (self.next_sig == sig and self.next_btn.set_visible(found), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
     # ---- replying ----------------------------------------------------------------------
 
     def on_key(self, _w, ev):
@@ -322,7 +359,7 @@ class Chat(Gtk.Box):
 
     def send(self):
         text, sid = self.get_text(), self.s["id"]
-        if not text or not self.send_btn.get_sensitive():
+        if not text.strip() or not self.send_btn.get_sensitive():
             return
         self.send_btn.set_sensitive(False)
         self.note.set_text("Sending…")
@@ -339,8 +376,12 @@ class Chat(Gtk.Box):
     def sent(self, sid, text, ok, msg):
         self.send_btn.set_sensitive(True)
         if self.s["id"] != sid:
-            if not ok:
-                self.win.drafts[("chat", sid)] = text
+            # you have moved on to another chat: touch its draft only if it is still these words
+            if ok and self.win.drafts.get(("chat", sid)) == text:
+                self.win.drafts.pop(("chat", sid))
+            elif not ok:
+                if not self.win.drafts.get(("chat", sid)):
+                    self.win.drafts[("chat", sid)] = text
                 self.win.say(f"  ⚠ not sent: {msg}. Your words are kept.")
             return
         if ok and self.get_text() == text:

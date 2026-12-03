@@ -122,9 +122,25 @@ def _first_texts(path, n=1):
     return out
 
 
+def _replies(path):
+    """The ids of Claude's first replies: a fork copies them, a new session never has them."""
+    out = set()
+    try:
+        with open(path, "rb") as fh:
+            for e in core._lines(fh, 0, 2 * 1024 * 1024):
+                m = e.get("message")
+                if e.get("type") == "assistant" and isinstance(m, dict) and m.get("id"):
+                    out.add(str(m["id"]))
+                    if len(out) >= 20:
+                        break
+    except OSError:
+        pass
+    return out
+
+
 def match(sessions):
     """Link sessions that have appeared since expect(). Returns [(child, parent)]."""
-    ex = _data()["expect"]
+    ex = [e for e in _data()["expect"] if time.time() - e["when"] < 2 * 86400]
     if not ex:
         return []
     by, done, made = {s["id"]: s for s in sessions}, [], []
@@ -134,10 +150,10 @@ def match(sessions):
                 continue
             if e["how"] == "handover":
                 hit = any(e["key"] in t for t in _first_texts(s["path"]))
-            else:                                    # a fork starts with the same words
+            else:                                    # a fork begins with the same replies
                 p = by.get(e["parent"])
                 hit = bool(p) and s.get("first_prompt") and s["first_prompt"] == p.get("first_prompt") \
-                    and s.get("cwd") == p.get("cwd")
+                    and s.get("cwd") == p.get("cwd") and bool(_replies(s["path"]) & _replies(p["path"]))
             if hit:
                 if not link(s["id"], e["parent"], e["how"]):
                     made.append((s["id"], e["parent"]))

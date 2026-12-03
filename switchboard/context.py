@@ -42,6 +42,7 @@ def read(path):
                 d = json.loads(raw)
             except ValueError:
                 d = {}
+            d = d if isinstance(d, dict) else {}
             if d.get("subtype") == "compact_boundary":     # older numbers no longer apply
                 n = (d.get("compactMetadata") or {}).get("postTokens")
                 if not n:
@@ -53,7 +54,7 @@ def read(path):
             d = json.loads(raw)
         except ValueError:
             continue
-        msg = d.get("message") if d.get("type") == "assistant" else None
+        msg = d.get("message") if isinstance(d, dict) and d.get("type") == "assistant" else None
         if not isinstance(msg, dict) or d.get("isSidechain"):
             continue
         u = msg.get("usage") or {}

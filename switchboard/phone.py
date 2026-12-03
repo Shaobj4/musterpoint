@@ -26,6 +26,7 @@ from .config import CFG
 FILE = os.path.join(core.STATE, "phone.json")
 TAILNET = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 TRIES, LOCK_SECS, STAY, MAX_BODY = 5, 15 * 60, 12 * 3600, 4096
+TRIES_ALL = 25                   # wrong guesses from every address together
 CSS = """*{box-sizing:border-box}body{font:17px system-ui,sans-serif;margin:0;background:#14161c;
 color:#e8e8ee}main{max-width:720px;margin:auto;padding:14px}a{color:#b99cff}nav{display:flex;gap:16px;
 margin:8px 0 14px}.c{background:#1f222b;border-radius:12px;padding:12px 14px;margin:10px 0}
@@ -90,24 +91,26 @@ class Site:
     def __init__(self, local=False, opener=None):
         self.local, self.opener = local, opener or core.open_session
         self.lock, self.opening = threading.Lock(), threading.Lock()
-        self.signed, self.fails, self.locked_until = {}, 0, 0
+        self.signed, self.wrong = {}, {}              # wrong: {address: times of wrong guesses}
         self.cache, self.opens = (0, None), []
 
-    def sign_in(self, code):
-        """(token or "", message)"""
+    def sign_in(self, code, who=""):
+        """(token or "", message). Each address has its own tries, and all of them together
+        have a larger number, so guessing from many addresses is limited too."""
         with self.lock:                               # one guess at a time
             now = time.time()
-            if now < self.locked_until:
+            self.wrong = {k: v for k, v in ((k, [t for t in v if now - t < LOCK_SECS])
+                                            for k, v in self.wrong.items()) if v}
+            if len(self.wrong.get(who, [])) >= TRIES or \
+                    sum(map(len, self.wrong.values())) >= TRIES_ALL:
                 return "", "Too many wrong tries. Wait 15 minutes."
             s = settings()
             good = bool(s.get("hash")) and hmac.compare_digest(
                 _hash(code, bytes.fromhex(s["salt"])), s["hash"])
             if not good:
-                self.fails += 1
-                if self.fails >= TRIES:
-                    self.fails, self.locked_until = 0, now + LOCK_SECS
+                self.wrong.setdefault(who, []).append(now)
                 return "", "That passcode isn't right."
-            self.fails = 0
+            self.wrong.pop(who, None)
             t = secrets.token_urlsafe(32)
             self.signed = dict(sorted(((k, v) for k, v in self.signed.items() if v["end"] > now),
                                       key=lambda kv: kv[1]["end"])[-9:])
@@ -278,7 +281,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         f = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
         path = self.path
         if path == "/in":
-            t, msg = site.sign_in(f.get("code", "")[:200])
+            t, msg = site.sign_in(f.get("code", "")[:200], self.client_address[0])
             return self.go(cookie=t) if t else self.send(403, sign_in_page(msg))
         me = site.who(self.token())
         if not me or not hmac.compare_digest(f.get("f", "").encode(), me["form"].encode()):

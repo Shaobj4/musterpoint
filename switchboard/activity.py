@@ -114,6 +114,8 @@ def files(s):
                 e = json.loads(raw)
             except ValueError:
                 continue
+            if not isinstance(e, dict):
+                continue
             ts = _secs(e.get("timestamp"))
             c = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
             for b in c if isinstance(c, list) else []:

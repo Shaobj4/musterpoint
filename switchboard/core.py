@@ -61,7 +61,7 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 LIVE_DIR = os.path.join(HOME, ".claude", "sessions")
 STATE = os.path.join(HOME, ".local", "state", "switchboard")
-INDEX = os.path.join(STATE, "index-v4.json")     # cache: titles per file
+INDEX = os.path.join(STATE, "index-v5.json")     # cache: titles per file
 HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folder
 OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
 PREV_SET = os.path.join(STATE, "prev-boot-open.json")  # what was open before this boot
@@ -124,21 +124,34 @@ def _lines(fh, start, length):
         lines = lines[1:]            # first line is cut in half: skip it
     for raw in lines:
         try:
-            yield json.loads(raw)
+            e = json.loads(raw)
         except ValueError:
             continue
+        if isinstance(e, dict):
+            yield e
+
+
+# Claude Code writes its own notes into a conversation as if you had typed them, each
+# inside one of these. Anything else starting with "<" is yours.
+NOTES = re.compile(r"<(?:task-notification|local-command-\w+|command-(?:name|message|args)|"
+                   r"system-reminder|bash-(?:input|stdout|stderr)|user-prompt-submit-hook|"
+                   r"user-memory-input|session-start-hook|new-diagnostics|ide_\w+|"
+                   r"environment_context|user_instructions|turn_aborted|permissions instructions|"
+                   r"recommended_plugins|app-context|collaboration_mode|multi_agent_\w+|"
+                   r"skills_instructions|subagent_notification)[\s>]")
 
 
 def _prompt_text(entry):
     """The text a person typed, or '' for tool results and system notes."""
     if entry.get("type") != "user" or entry.get("isMeta"):
         return ""
-    c = entry.get("message", {}).get("content")
+    m = entry.get("message")
+    c = m.get("content") if isinstance(m, dict) else None
     if isinstance(c, list):
-        c = " ".join(x.get("text", "") for x in c if isinstance(x, dict)
+        c = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict)
                      and x.get("type") == "text")
-    c = (c or "").strip()
-    return "" if c.startswith("<") else c
+    c = c.strip() if isinstance(c, str) else ""
+    return "" if NOTES.match(c) else c
 
 
 def read_meta(path):
@@ -223,7 +236,9 @@ def model_of(s):
                         e = json.loads(raw)
                     except ValueError:
                         continue
-                    m = (e.get("message") or {}).get("model") if e.get("type") == "assistant" else ""
+                    if not isinstance(e, dict) or not isinstance(e.get("message"), dict):
+                        continue
+                    m = e["message"].get("model") if e.get("type") == "assistant" else ""
                     if isinstance(m, str) and m and not m.startswith("<") and not e.get("isSidechain"):
                         found = m
                         break
@@ -761,7 +776,10 @@ def load_presets():
 
 def save_preset(name, o):
     p = load_presets()
-    p[name] = {k: v for k, v in o.items() if k != "message"} if name != "_last" else o
+    p[name] = dict(o)
+    for v in p.values():                             # first messages can hold private things
+        if isinstance(v, dict):
+            v.pop("message", None)
     atomic_write(PRESETS, json.dumps(p, indent=1))
 
 
@@ -1506,9 +1524,9 @@ def digest(path, budget=DIGEST_CHARS):
                     if txt:
                         parts.append("USER: " + redact(txt)[:700])
                 elif t == "assistant":
-                    c = e.get("message", {}).get("content")
+                    c = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
                     if isinstance(c, list):
-                        txt = " ".join(x.get("text", "") for x in c if isinstance(x, dict)
+                        txt = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict)
                                        and x.get("type") == "text").strip()
                         if txt:
                             parts.append("CLAUDE: " + redact(txt)[:900])
@@ -1869,8 +1887,10 @@ def entries(lines, known=None):
             e = json.loads(raw)
         except ValueError:
             continue
+        if not isinstance(e, dict):
+            continue
         ts = e.get("timestamp", "")
-        c = e.get("message", {}).get("content")
+        c = e["message"].get("content") if isinstance(e.get("message"), dict) else None
         if e.get("type") == "user":
             txt = _prompt_text(e)
             if txt:
@@ -1880,7 +1900,8 @@ def entries(lines, known=None):
                     if isinstance(x, dict) and x.get("type") == "tool_result":
                         r = x.get("content")
                         if isinstance(r, list):
-                            r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
+                            r = " ".join(str(y.get("text") or "") for y in r if isinstance(y, dict))
+                        r = r if isinstance(r, str) else str(r or "")
                         t = by_tool.get(x.get("tool_use_id"))
                         if t is not None:
                             t["result"] = (r or "")[:1500]
@@ -1891,7 +1912,7 @@ def entries(lines, known=None):
             for x in c:
                 if not isinstance(x, dict):
                     continue
-                if x.get("type") == "text" and x.get("text", "").strip():
+                if x.get("type") == "text" and str(x.get("text") or "").strip():
                     out.append({"role": "claude", "text": x["text"], "ts": ts})
                 elif x.get("type") == "tool_use":
                     t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,

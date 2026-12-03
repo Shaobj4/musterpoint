@@ -14,11 +14,13 @@ import time
 import uuid
 
 from . import core
+from .redact import redact
 
 DIR = os.path.join(core.HOME, ".local", "share", "switchboard", "claims")
 BATCH = 5                        # at most this many items in one message
 VERDICTS = {"answer": ("received",), "did": ("confirmed", "not_done", "cannot_check")}
-OPEN = ("queued", "asked")       # states still being worked on
+OPEN = ("queued", "sending", "asked")       # states still being worked on
+STUCK = 180                      # seconds: a send this old never finished (a crash)
 ID = re.compile(r"^[0-9a-f]{12}$")
 
 
@@ -42,7 +44,7 @@ def add(sid, item, how, text="", section=""):
         c = st.setdefault("claims", {})
         for k in [k for k, v in c.items() if v["sid"] == sid and v["item"] == item
                   and v.get("section", "") == section]:
-            if c[k]["state"] == "asked":
+            if c[k]["state"] in ("sending", "asked"):
                 got[0] = k
                 return
             c.pop(k)
@@ -95,6 +97,13 @@ def why(items, reason):
 
 def deliver(live, type_into):
     """Send queued claims to sessions that are open and free. Returns [(sid, n)] sent."""
+    def unstick(st):                     # saying it twice does no harm; losing it would
+        for c in st.get("claims", {}).values():
+            if c["state"] == "sending" and time.time() - c.get("asked", 0) > STUCK:
+                c.update(state="queued")
+    if any(c["state"] == "sending" and time.time() - c.get("asked", 0) > STUCK
+           for c in all_claims().values()):
+        core.update_state(unstick)
     todo = {}
     for cid, c in all_claims().items():
         if c["state"] == "queued":
@@ -119,7 +128,7 @@ def deliver(live, type_into):
             for cid, _c in batch:
                 cl = st.get("claims", {}).get(cid)
                 if cl and cl["state"] == "queued":
-                    cl.update(state="asked", asked=time.time())
+                    cl.update(state="sending", asked=time.time())
                     mine.append(cid)
         core.update_state(take)
         batch = [b for b in batch if b[0] in mine]
@@ -131,10 +140,16 @@ def deliver(live, type_into):
             ok, msg = False, str(e)
         if ok:
             sent.append((sid, len(batch)))
+
+            def done(st):
+                for cid, _c in batch:
+                    if st.get("claims", {}).get(cid, {}).get("state") == "sending":
+                        st["claims"][cid].update(state="asked")
+            core.update_state(done)
         else:
             def back(st):
                 for cid, _c in batch:
-                    if cid in st.get("claims", {}):
+                    if st.get("claims", {}).get(cid, {}).get("state") == "sending":
                         st["claims"][cid].update(state="queued", why=msg)
             core.update_state(back)
     return sent
@@ -162,12 +177,13 @@ def collect():
     """Read verdicts that have arrived. Returns [(id, claim, verdict, evidence)]."""
     new = []
     for cid, c in all_claims().items():
-        if c["state"] != "asked":
+        if c["state"] not in ("sending", "asked"):
             continue
         v = verdict(cid, c["how"])
         if v:
             core.update_state(lambda st, cid=cid, v=v: st["claims"][cid].update(
-                state=v[0], evidence=v[1], answered=time.time())
+                state=v[0], evidence=v[1], answered=time.time(),
+                text=redact(st["claims"][cid].get("text", "")))      # it has been delivered
                 if cid in st.get("claims", {}) else None)
             new.append((cid, c, *v))
     return new

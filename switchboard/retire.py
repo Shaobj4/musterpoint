@@ -27,7 +27,8 @@ def files_written(path):
                 e = json.loads(raw)
             except ValueError:
                 continue
-            for b in (e.get("message") or {}).get("content") or []:
+            m = e.get("message") if isinstance(e, dict) else None
+            for b in (m.get("content") if isinstance(m, dict) else None) or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in EDITS:
                     f = (b.get("input") or {}).get(EDITS[b["name"]])
                     if isinstance(f, str) and f.startswith("/"):
@@ -67,7 +68,7 @@ def check(s, sessions, live, st=None):
         if stale:
             maybe("Its summary is older than the session. Summarise it again to be sure.")
     pend = [c for c in st["claims"].values() if c["sid"] == s["id"]
-            and c["state"] in ("queued", "asked", "not_done")]
+            and c["state"] in ("queued", "sending", "asked", "not_done")]
     if pend:
         bad(f"{len(pend)} of your answers or checks are still open.")
     if s["id"] in st["handovers"]:
@@ -106,10 +107,17 @@ def check(s, sessions, live, st=None):
     for top in sorted(tops):
         try:
             mine = [os.path.relpath(f, top) for f in there if f.startswith(top + "/")]
-            kept = set((_git(top, "ls-files", "-z", "--", *mine[:200]) or "").split("\0")) \
-                if mine else set()
-            loose = [m for m in mine[:200] if m not in kept]
-            dirty = _git(top, "status", "--porcelain", "--", *mine[:200]) if mine else ""
+            kept, dirty, odd = set(), "", False
+            for n in range(0, len(mine), 200):        # a command line holds only so many names
+                some = mine[n:n + 200]
+                k = _git(top, "ls-files", "-z", "--", *some)
+                d = _git(top, "status", "--porcelain", "--", *some)
+                odd = odd or k is None or d is None
+                kept |= set((k or "").split("\0"))
+                dirty += (d or "") + "\n" if d else ""
+            loose = [m for m in mine if m not in kept]
+            if odd:
+                maybe(f"{core.short_dir(top)}: git couldn't check all of its files.")
             ahead = _git(top, "rev-list", "--count", "@{u}..HEAD")
         except (OSError, subprocess.TimeoutExpired):
             maybe(f"{core.short_dir(top)}: git didn't answer.")
@@ -123,7 +131,7 @@ def check(s, sessions, live, st=None):
             maybe(f"{core.short_dir(top)}: no backup copy (remote) is set for this branch.")
         elif ahead != "0":
             maybe(f"{core.short_dir(top)}: {ahead} commits haven't been pushed.")
-        elif not dirty and not loose and mine:
+        elif not dirty and not loose and mine and not odd:
             ok(f"{core.short_dir(top)}: its files are committed and pushed (as last seen here).")
     later = [x for x in sessions if x["id"] != s["id"] and x.get("cwd") == s.get("cwd")
              and x["mtime"] > s["mtime"] + 3600 and not core.is_small(x)]

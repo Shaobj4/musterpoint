@@ -83,7 +83,7 @@ def _inside(pid, top):
 
 
 def type_into(lv, text):
-    """Type one line into an open session and press Enter. Returns (ok, message). Only one
+    """Type a message into an open session and press Enter. Returns (ok, message). Only one
     message at a time goes into a terminal, whichever window or thread sends it."""
     if lv.get("kind") == "agent":
         return False, "messages can only be sent to Claude sessions so far"
@@ -105,8 +105,11 @@ def _type(lv, pane, text):
         return False, "it is busy working; try again when it has finished"
     if lv["status"] == "waiting" or not core._box_empty(pane):
         return False, "it is asking you something, or its input box isn't empty; nothing typed"
-    # One plain line: control characters would act as key presses.
-    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    # Control characters would act as key presses; line breaks and tabs go in as a paste.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(c if c.isprintable() or c in "\n\t" else " " for c in text).strip("\n").rstrip()
+    if not text.strip():
+        return False, "there is nothing to send"
     q = subprocess.run(["tmux", "display-message", "-p", "-t", pane,
                         "#{pane_in_mode} #{pane_pid}"], capture_output=True, text=True).stdout.split()
     if len(q) != 2 or not q[1].isdigit():
@@ -115,19 +118,31 @@ def _type(lv, pane, text):
         return False, "its window is scrolled up; scroll to the bottom first"
     if not _inside(lv["pid"], int(q[1])):
         return False, "its terminal belongs to something else; nothing typed"
-    r = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text])
-    if r.returncode:
+    if not _put(pane, text):
         return False, "the terminal didn't accept the text"
     time.sleep(1.0)
     squash = lambda t: "".join(t.split())
     seen = squash(core._screen(pane))
     if squash(text)[-24:] not in seen and "[Pastedtext" not in seen:
         return False, "the text didn't arrive whole, so Enter was not pressed; look at its window"
-    subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    r = subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    if r.returncode:
+        return False, "the text is in its box, but Enter couldn't be pressed; look at its window"
     return True, "asked"
 
 
-def start(s, live=None):
+def _put(pane, text):
+    """Put text in the input box without pressing Enter."""
+    if "\n" not in text and "\t" not in text:
+        return subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text]).returncode == 0
+    # As one paste (marked as such), so a line break is never taken as Enter.
+    buf = f"switchboard-{os.getpid()}-{time.time_ns()}"
+    if subprocess.run(["tmux", "load-buffer", "-b", buf, "-"], input=text, text=True).returncode:
+        return False
+    return subprocess.run(["tmux", "paste-buffer", "-d", "-p", "-r", "-b", buf, "-t", pane]).returncode == 0
+
+
+def start(s, live=None, path=""):
     """Ask for the handover. Returns (ok, message, handover file)."""
     if not core.SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id", ""
@@ -135,13 +150,21 @@ def start(s, live=None):
     no = agents.claude_only(s, "Hand over")
     if no:
         return False, no, ""
-    path = new_file(s)
+    path = path or new_file(s)
     lv = (core.live_sessions() if live is None else live).get(s["id"])
     if lv:
         ok, msg = type_into(lv, request_text(path))
         return ok, msg, path if ok else ""
     ok, msg = core.open_session(s, message=request_text(path))
     return ok, msg, path if ok else ""
+
+
+def never(s, lv):
+    """Why this open session can never be asked by typing, or "" if it can, perhaps later."""
+    if lv and (lv.get("kind") == "agent" or not core._pane(lv)):
+        return ("it runs in a plain terminal tab, so Switchboard can't type into it. Close it there, "
+                "then try again: it will be reopened and asked")
+    return ""
 
 
 def ready(path):

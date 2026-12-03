@@ -37,7 +37,7 @@ SPACE = uuid.UUID("5f0c2f6e-6a52-4c0e-9d0b-7c1f5a3d2e10")
 EVERY = 20                        # seconds between looks for changes
 MAX_TEXT = 60_000
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$")
-SHAPE = 2                         # raise when what is copied changes
+SHAPE = 3                         # raise when what is copied changes
 _last = [0.0]
 
 
@@ -159,7 +159,7 @@ def _codex_lines(path, meta, name):
                     continue
                 if p.get("role") == "user":
                     # Codex adds its own notes as if you had typed them
-                    if not text.startswith(("<", "# AGENTS.md")):
+                    if not (text.startswith("# AGENTS.md") or core.NOTES.match(text)):
                         yield _user(text, ts, cwd)
                 elif p.get("role") == "assistant":
                     yield _reply(text, ts, cwd, model)
@@ -201,8 +201,10 @@ def _opencode_lines(real, title, cwd):
             d = json.loads(data)
         except (ValueError, TypeError):
             continue
-        ts = _iso((d.get("time") or {}).get("created") or when)
-        if kind == "user" and d.get("text"):
+        if not isinstance(d, dict):
+            continue
+        ts = _iso((d["time"].get("created") if isinstance(d.get("time"), dict) else 0) or when)
+        if kind == "user" and isinstance(d.get("text"), str) and d["text"]:
             yield _user(d["text"], ts, cwd)
         elif kind == "assistant":
             for c in d.get("content") or []:
@@ -439,6 +441,17 @@ def _aider():
                 (lambda s=start, t=text, c=folder: _aider_lines(s, t, c))
 
 
+def _aider_latest(real):
+    """Is this chat still the newest in its folder?"""
+    f = real.rsplit("#", 2)[0]
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            chats = _aider_chats(fh.read())
+    except OSError:
+        return False
+    return bool(chats) and real == f"{f}#{chats[-1][0]}#{len(chats) - 1}"
+
+
 SOURCES = {"codex": _codex, "opencode": _opencode, "goose": _goose, "qwen": _qwen, "crush": _crush,
            "aider": _aider}
 
@@ -459,7 +472,7 @@ def sync(force=False):
         for agent, src in SOURCES.items():
             try:
                 found = list(src())
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
                 continue                              # busy or changed shape: keep the old copies
             d = os.path.join(DIR, agent)
             core._private_dir(d)
@@ -473,8 +486,8 @@ def sync(force=False):
                     continue
                 try:
                     text = "".join(json.dumps(x) + "\n" for x in lines())
-                except (OSError, sqlite3.Error):
-                    continue
+                except (OSError, sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
+                    continue                          # this one can't be read: go on with the rest
                 if '"type": "user"' not in text:
                     continue                          # opened, but you never typed anything
                 core.atomic_write(_copy(agent, sid), text, 0o600)
@@ -527,6 +540,9 @@ def command(agent, real="", message="", model=""):
     if agent == "crush":
         return [p] + (["--session", real] if real else []), ""
     if agent == "aider":                              # it can only go back to a folder's latest chat
+        if real and not _aider_latest(real):
+            return None, ("Aider can only reopen a folder's newest chat, and this is an older one. "
+                          "You can read it here")
         return [p] + (["--restore-chat-history"] if real else []) + (["--model", model] if model else []), ""
     return [p] + (["--session", real] if real else []) + (["--model", model] if model else []), ""
 

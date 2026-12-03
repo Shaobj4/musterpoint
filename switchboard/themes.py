@@ -141,7 +141,12 @@ entry selection {{ background: {accent}; color: {sel}; }}
 paned > separator {{ background: {border}; }}
 popover, popover.background, menu, .menu, .context-menu {{ background-color: {bg2};
     color: {fg}; border-color: {border}; }}
+menuitem, modelbutton {{ color: {fg}; text-shadow: none; }}
 menuitem:hover, modelbutton:hover {{ background-color: {accent}; color: {sel}; }}
+menuitem:disabled, menuitem:disabled label, menuitem:disabled:hover, menuitem accelerator,
+modelbutton:disabled, modelbutton:disabled label {{ color: {dim}; text-shadow: none;
+    background-color: transparent; opacity: 1; }}
+menu separator {{ background-color: {border}; }}
 infobar, infobar.info, infobar revealer > box {{ background-color: {accent}; color: {sel};
     border: none; }}
 infobar button {{ background: transparent; color: {sel}; border-color: {sel}; }}
