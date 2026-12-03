@@ -7,6 +7,10 @@
 - **Voice set-up** (menu): finds the speech program and model, tests the microphone, and
   says if the recording is almost silent.
 - The microphone button says so when a recording ends by itself.
+- **Safer Bin and archive**: moves are copied whole, then swapped in, and everything is put
+  back if one fails. A restore that stops part-way (a full disk, a crash) can be run again,
+  and is never cleared away by the 30-day limit.
+- Opening an archived session refreshes the list; Show opens a background session's own window.
 
 ## 0.5.0
 

@@ -38,6 +38,8 @@ edits them. Its own data: ~/.local/state/switchboard/ and
 Nothing leaves this machine.
 """
 
+import errno
+import filecmp
 import json
 import os
 import re
@@ -693,7 +695,8 @@ def focus_session(s, lv):
         clients = subprocess.run(["tmux", "list-clients", "-t", tsess], capture_output=True,
                                  text=True).stdout.strip()
         if not clients:
-            run_in_terminal((s.get("title") or tsess)[:40], HOME, ["tmux", "attach", "-t", tsess])
+            where = lv["tmux"] if ":" in lv["tmux"] else tsess       # its own window, not just any
+            run_in_terminal((s.get("title") or tsess)[:40], HOME, ["tmux", "attach", "-t", where])
             return True, ("it was running in the background with no window; opened one "
                           "(closing it just hides it again, the session keeps running)")
     return False, ("couldn't find its window (it may be a background tab in another "
@@ -883,6 +886,65 @@ def du(path):
     return total
 
 
+PART = ".switchboard-part"
+
+
+def _drop(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
+def _within(a, b):
+    """Is everything in a also in b, byte for byte? (a file, a link or a folder)"""
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    if os.path.isdir(a):
+        return os.path.isdir(b) and all(
+            _within(os.path.join(a, n), os.path.join(b, n)) if os.path.lexists(os.path.join(b, n))
+            else False for n in os.listdir(a))
+    return os.path.isfile(a) and os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)
+
+
+def _reason(e):
+    """Why a move failed, in a few words."""
+    if isinstance(e, shutil.Error):                  # several files failed: show the first
+        try:
+            return str(e.args[0][0][2])[:120]
+        except (IndexError, TypeError):
+            return "some files couldn't be copied"
+    return e.strerror or str(e)[:120]
+
+
+def _place(src, target, placing):
+    """Move src to target so that at every moment a complete copy exists in one of the
+    two places. Across drives: copy beside the target, swap it in, then remove src.
+    placing() is called just before target appears."""
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if os.path.lexists(target):
+        raise FileExistsError(f"something already exists at {target}")
+    try:
+        os.rename(src, target)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    part = target + PART
+    _drop(part)                                      # a half copy from an earlier failure
+    try:
+        if os.path.isdir(src) and not os.path.islink(src):
+            shutil.copytree(src, part, symlinks=True)
+        else:
+            shutil.copy2(src, part, follow_symlinks=False)
+        placing()
+        os.rename(part, target)
+    except BaseException:
+        _drop(part)
+        raise
+    _drop(src)
+
+
 def _stash(s, root, live, what):
     """Move every file Claude keeps for session s into root/<id>/files/... (laid out
     as under ~/.claude) and record it in root/<id>/info.json. Returns (ok, message)."""
@@ -901,15 +963,22 @@ def _stash(s, root, live, what):
     info = {"id": s["id"], "title": s["title"], "cwd": s.get("cwd", ""),
             "deleted_at": time.time(), "size": sum(du(p) if os.path.isdir(p)
                                                    else os.lstat(p).st_size for p in files),
-            "moved": []}
-    for p in files:
-        rel = os.path.relpath(p, CLAUDE_DIR)
-        target = os.path.join(dest, "files", rel)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.move(p, target)
-        info["moved"].append(rel)
-        with open(os.path.join(dest, "info.json"), "w") as fh:   # after every move
-            json.dump(info, fh, indent=1)
+            # the whole list first: after a crash, nothing moved is missing from it
+            "moved": [os.path.relpath(p, CLAUDE_DIR) for p in files]}
+    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1))
+
+    def placing(rel):
+        info["placing"] = rel
+        record()
+    record()
+    try:
+        for p in files:
+            rel = os.path.relpath(p, CLAUDE_DIR)
+            _place(p, os.path.join(dest, "files", rel), lambda rel=rel: placing(rel))
+    except OSError as e:
+        ok, msg = _unstash(s["id"], root, what)          # put back what had moved
+        return False, f"couldn't move it ({_reason(e)}); " + (
+            "everything was put back" if ok else f"and not all could be put back: {msg}")
     return True, f"{len(files)} items moved"
 
 
@@ -927,15 +996,35 @@ def _unstash(sid, root, what):
     for r in info.get("moved", []):
         if not os.path.realpath(os.path.join(CLAUDE_DIR, r)).startswith(base + os.sep):
             return False, f"the {what} record points outside ~/.claude; nothing moved"
-    clash = [r for r in info["moved"] if os.path.lexists(os.path.join(CLAUDE_DIR, r))]
+    here = lambda r: os.path.join(dest, "files", r)
+    home = lambda r: os.path.join(CLAUDE_DIR, r)
+    record = lambda: atomic_write(os.path.join(dest, "info.json"), json.dumps(info, indent=1))
+    was = info.get("placing")
+    if was in info["moved"] and os.path.lexists(here(was)) and os.path.lexists(home(was)):
+        # A move stopped while its old copy was being removed, so one of the two may be
+        # incomplete. Remove one only if the other holds every byte of it.
+        if _within(here(was), home(was)):
+            _drop(here(was))
+        elif _within(home(was), here(was)):
+            _drop(home(was))
+    todo = [r for r in info["moved"] if os.path.lexists(here(r))]
+    clash = [r for r in todo if os.path.lexists(home(r))]
     if clash:
         return False, f"something already exists at ~/.claude/{clash[0]}; nothing moved"
-    for rel in info["moved"]:
-        src = os.path.join(dest, "files", rel)
-        if os.path.lexists(src):
-            target = os.path.join(CLAUDE_DIR, rel)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.move(src, target)
+
+    def placing(rel):
+        info["placing"] = rel
+        record()
+    info["partial"] = True                           # never cleared away by itself from now on
+    record()
+    for n, rel in enumerate(todo):
+        try:
+            _place(here(rel), home(rel), lambda rel=rel: placing(rel))
+        except OSError as e:
+            return False, (f"stopped after {n} of {len(todo)} items ({_reason(e)}). Nothing is "
+                           "lost: fix that and restore again")
+    if any(fs for _d, _s, fs in os.walk(os.path.join(dest, "files"))):
+        return False, f"restored, but unlisted files are still in {dest}; they were kept"
     shutil.rmtree(dest)
     return True, "moved back"
 
@@ -1016,7 +1105,7 @@ def purge_old():
     """Delete for good anything in the Bin longer than BIN_DAYS. Returns count."""
     n = 0
     for i in bin_items():
-        if i["days_left"] <= 0:
+        if i["days_left"] <= 0 and not i.get("partial"):      # a half-restored one is kept
             delete_forever(i["id"])
             n += 1
     return n

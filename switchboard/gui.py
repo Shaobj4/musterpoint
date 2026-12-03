@@ -1534,8 +1534,8 @@ class Sessions(Gtk.Window):
                 self.render_needs()
         self._full = full
         # a fork, a part 2 or a session started elsewhere: read the list again
-        new = [k for k, v in live.items() if k and k not in self.by_id
-               and v["kind"] == "interactive"]
+        new = [k for k, v in live.items() if k and v["kind"] == "interactive"
+               and (k not in self.by_id or not os.path.exists(self.by_id[k]["path"]))]
         if new and time.time() - getattr(self, "_reloaded", 0) > 20:
             self._reloaded = time.time()
             self.reload()
@@ -1995,6 +1995,8 @@ class Sessions(Gtk.Window):
                 s = self.by_id[i]
                 ok, msg = open_session(s)
                 GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:60]} — {msg}")
+                if not os.path.exists(s["path"]):      # it came back from the archive
+                    GLib.idle_add(lambda: (self.reload(), False)[1])
                 time.sleep(0.8)           # one at a time, so windows open in order
             GLib.idle_add(self.say, "Done. They appear in the Claude app under Code "
                                     "within a few seconds.")
