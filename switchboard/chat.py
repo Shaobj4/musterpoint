@@ -33,28 +33,14 @@ class Chat(Gtk.Box):
         bar.pack_start(self.title, True, True, 4)
         self.state = Gtk.Label()
         bar.pack_start(self.state, False, False, 4)
-        bar.pack_end(win._btn("Show terminal", "utilities-terminal-symbolic", "The window it really "
+        bar.pack_end(win._btn("Terminal", "utilities-terminal-symbolic", "The window it really "
                               "runs in", lambda: on_terminal(self.s["id"])), False, False, 0)
-        self.app_btn = win._btn("Show in Claude app", "send-to-symbolic", "Open it in the Claude app "
+        self.app_btn = win._btn("Claude app", "send-to-symbolic", "Open it in the Claude app "
                                 "or claude.ai (needs its phone connection on)",
                                 lambda: win.show_in_app(self.s["id"]))
         bar.pack_end(self.app_btn, False, False, 0)
+        bar.pack_end(self.view_button(), False, False, 0)
         self.pack_start(bar, False, False, 0)
-        fold = Gtk.Box(spacing=6, margin_start=8, margin_end=8, margin_bottom=4)
-        fold.pack_start(Gtk.Label(label="Steps:"), False, False, 0)
-        self.steps = Gtk.ComboBoxText()
-        for k, n in (("hide", "Hidden"), ("fold", "Folded"), ("open", "Shown in full")):
-            self.steps.append(k, n)
-        self.steps.set_active_id(win.ui.get("chat_steps", "fold"))
-        if not self.steps.get_active_id():
-            self.steps.set_active_id("fold")
-        self.steps.connect("changed", lambda *_: self.on_steps())
-        fold.pack_start(self.steps, False, False, 0)
-        fold.pack_start(win._btn("Minimise all", None, "Show each message as one line. Click a line "
-                                 "to open it", lambda: self.fold_all(False)), False, False, 0)
-        fold.pack_start(win._btn("Expand all", None, "Open every message",
-                                 lambda: self.fold_all(True)), False, False, 0)
-        self.pack_start(fold, False, False, 0)
         st = WebKit2.Settings()
         st.set_enable_javascript(True)                # for this program only:
         st.set_enable_javascript_markup(False)        # nothing in the page itself may run
@@ -93,6 +79,38 @@ class Chat(Gtk.Box):
         self.row = row
         self.pack_start(row, False, False, 0)
         GLib.timeout_add_seconds(2, self.poll)
+
+    def view_button(self):
+        """One small button for how much of the chat to show."""
+        win = self.win
+        self.steps = Gtk.ComboBoxText()
+        for k, n in (("hide", "Hidden"), ("fold", "Folded"), ("open", "Shown in full")):
+            self.steps.append(k, n)
+        self.steps.set_active_id(win.ui.get("chat_steps", "fold"))
+        if not self.steps.get_active_id():
+            self.steps.set_active_id("fold")
+        self.steps.connect("changed", lambda *_: self.on_steps())
+        b = Gtk.MenuButton()
+        row = Gtk.Box(spacing=6)
+        row.add(Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON))
+        row.add(Gtk.Label(label="View"))
+        b.add(row)
+        b.set_tooltip_text("Steps, minimise and expand")
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+        line = Gtk.Box(spacing=8)
+        line.pack_start(Gtk.Label(label="Steps:", xalign=0), False, False, 0)
+        line.pack_start(self.steps, True, True, 0)
+        box.add(line)
+        for text, on in (("Minimise all messages", False), ("Expand all messages", True)):
+            def run(on=on):
+                pop.popdown()
+                self.fold_all(on)
+            box.add(win._btn(text, None, "", run))
+        box.show_all()
+        pop.add(box)
+        b.set_popover(pop)
+        return b
 
     def js(self, code):
         if hasattr(self.web, "evaluate_javascript"):
@@ -238,7 +256,7 @@ class Chat(Gtk.Box):
             return
         self.sig = sig
         self.note.set_text(
-            "It is asking you something that can only be answered in its terminal: press Show terminal."
+            "It is asking you something that can only be answered in its terminal: press Terminal."
             if lv and claude and lv["status"] == "waiting" else
             "It is closed. Open it from the list to reply." if not lv else
             f"You can read it here. Reply in its terminal ({agents.NAMES[agents.agent_of(self.s)]})."
