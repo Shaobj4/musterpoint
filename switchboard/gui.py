@@ -2937,7 +2937,7 @@ class Sessions(Gtk.Window):
         ok = d.run() == Gtk.ResponseType.OK
         b = tv.get_buffer()
         out = {"file": fc.get_filename() or "" if two.get_active() else "", "check": chk.get_active(),
-               "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 1500)}
+               "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 20000)}
         d.destroy()
         return out if ok else None
 
@@ -3247,37 +3247,41 @@ class Sessions(Gtk.Window):
             r = Gtk.RadioButton.new_from_widget(picks[0][0] if picks else None)
             o = None if st["kind"] == "type" else pickup.options(s, st)
             what = ("Type this in a new terminal. <b>It won't run until you press Enter there</b>"
-                    if o is None else "Start a new session" + (
-                        f" ({_esc(' · '.join(v for v in (o.get('model'), o.get('effort'), o.get('permission')) if v))})"
-                        if any(o.get(k) for k in ("model", "effort", "permission")) else ""))
+                    if o is None else "Start a new session with this command")
             where = short_dir(o["cwd"] if o else st["cwd"])
-            msg = st["show"] if o is None else o.get("message") or "(no first message)"
-            r.add(label(f"{what}\n<small>in {_esc(where)}</small>\n<tt>{_esc(msg[:900])}</tt>"
-                        + ("…" if len(msg) > 900 else "")
+            msg, bad = (st["show"], "") if o is None else pickup.command(o)
+            r.set_sensitive(not bad)
+            shown = label(f"{what}\n<small>in {_esc(where)}</small>\n<tt>{_esc(msg)}</tt>"
+                        + (f"\n{_esc(bad)}" if bad else "")
+                        + ("\n<small>The session can also be reached from your phone "
+                           "(Remote Control)</small>" if o and o.get("remote") else "")
                         + ("\n⚠ <b>It turns off Claude's permission checks</b>"
-                           if pickup.skips_checks(st) else "")))
+                           if pickup.skips_checks(st) else ""))
+            shown.set_selectable(False)               # so that clicking it picks the option
+            r.add(shown)
             box.add(r)
-            picks.append((r, st))
+            picks.append((r, st, o))
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.add(box)
         d.get_content_area().pack_start(sw, True, True, 0)
 
         def update(*_):
-            st = next(x for r, x in picks if r.get_active())
+            st = next(x for r, x, _o in picks if r.get_active())
+            go.set_sensitive(any(r.get_active() and r.get_sensitive() for r, _x, _o in picks))
             go.set_label("Open the terminal" if st["kind"] == "type" else "Start it")
-        for r, _st in picks:
+        for r, _st, _o in picks:
             r.connect("toggled", lambda r: r.get_active() and update())
         if picks:
             update()
         d.show_all()
         ok = d.run() == Gtk.ResponseType.OK
-        st = next((x for r, x in picks if r.get_active()), None)
+        st, shown_o = next(((x, o) for r, x, o in picks if r.get_active()), (None, None))
         d.destroy()
         if not ok or not st:
             return
         try:
-            done, msg = pickup.do(s, st)
+            done, msg = pickup.do(s, st, opts=shown_o)
         except Exception as e:
             done, msg = False, str(e)
         if done and st["kind"] == "read":

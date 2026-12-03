@@ -65,7 +65,43 @@ INDEX = os.path.join(STATE, "index-v5.json")     # cache: titles per file
 HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folder
 OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
 PREV_SET = os.path.join(STATE, "prev-boot-open.json")  # what was open before this boot
-CLAUDE = shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
+
+
+def _find_claude():
+    """Claude Code's program. Menus often start programs without your terminal's PATH, so
+    the installer notes where it was ("claude_bin" in the settings)."""
+    for p in (CFG.get("claude_bin"), shutil.which("claude"),
+              os.path.join(HOME, ".local", "bin", "claude"),
+              os.path.join(HOME, ".claude", "local", "claude")):
+        p = os.path.expanduser(p) if isinstance(p, str) and p else ""
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+CLAUDE = _find_claude() or os.path.join(HOME, ".local", "bin", "claude")
+
+
+def no_claude():
+    """Why no session can be opened, or ""."""
+    return "" if os.access(CLAUDE, os.X_OK) else (
+        "Claude Code wasn't found. Install it, or set \"claude_bin\" to its full path in "
+        "~/.config/switchboard/config.json")
+
+
+def clean_env():
+    """The environment for a new terminal: not inside this tmux or this Claude session, and
+    able to find Claude and the Node it may run on."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TMUX", "CLAUDECODE", "CLAUDE_CODE"))}
+    d = os.path.dirname(CLAUDE)
+    if d and d not in env.get("PATH", "").split(":"):
+        env["PATH"] = env.get("PATH", "/usr/bin:/bin") + ":" + d
+    return env
+
+
+def wayland():
+    return os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+
 # Switchboard's icon: the installed theme icon if present, else the file shipped with it
 ICON_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
                          "data", "switchboard.svg")
@@ -535,6 +571,8 @@ def before_reboot(sessions):
                 return ids, f"open before the reboot (saved {when})"
         except (OSError, ValueError, KeyError):
             continue
+    if not any(os.path.exists(p) for p in (OPEN_SET, PREV_SET)):
+        return [], "nothing was saved yet"            # the first start: nothing to reopen
     ids = [s["id"] for s in sessions if bt - 6 * 3600 <= s["mtime"] <= bt
            and not is_small(s)]
     return ids, "active in the 6 hours before this boot (no saved list)"
@@ -543,11 +581,12 @@ def before_reboot(sessions):
 # ---- opening ------------------------------------------------------------------
 
 def rc_name(title):
-    return title[:60]
+    """A name that can never be read as an option."""
+    return title.strip().lstrip("-").strip()[:60] or "session"
 
 
-TERMINALS = ["gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "wezterm",
-             "tilix", "mate-terminal", "x-terminal-emulator", "xterm"]
+TERMINALS = ["gnome-terminal", "ptyxis", "konsole", "xfce4-terminal", "kitty", "alacritty", "wezterm",
+             "ghostty", "foot", "kgx", "tilix", "mate-terminal", "x-terminal-emulator", "xterm"]
 
 
 def _terminal():
@@ -575,13 +614,26 @@ def run_in_terminal(title, cwd, argv):
         cmd = [t, "--title", title, "--working-directory", cwd, "-e"] + argv
     elif t == "wezterm":
         cmd = [t, "start", "--cwd", cwd, "--"] + argv
+    elif t == "ptyxis":
+        cmd = [t, "--new-window", "-T", title, "-d", cwd, "--"] + argv
+    elif t == "ghostty":
+        cmd = [t, f"--title={title}", f"--working-directory={cwd}", "-e"] + argv
+    elif t == "foot":
+        cmd = [t, f"--title={title}", f"--working-directory={cwd}"] + argv
+    elif t == "kgx":
+        cmd = [t, f"--title={title}", f"--working-directory={cwd}", "--"] + argv
     else:
         cmd = [t, "-T", title, "-e"] + argv
     try:
-        subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, env=clean_env())
     except OSError as e:
         return False, f"couldn't start {t}: {e}"
+    try:
+        if p.wait(0.6):                              # it gave up at once
+            return False, f"{t} closed straight away with an error (code {p.returncode})"
+    except subprocess.TimeoutExpired:
+        pass
     return True, "opened"
 
 
@@ -596,6 +648,8 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
     Returns (ok, message)."""
     if not SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id"
+    if s.get("agent", "claude") == "claude" and no_claude():
+        return False, no_claude()
     if s.get("agent", "claude") != "claude":
         from . import agents
         if fork:
@@ -616,7 +670,7 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
         return False, f"folder not found: {cwd} (is that drive plugged in?)"
     name = rc_name(("Fork of " if fork else "") + s["title"])
     claude = (f"{shlex.quote(CLAUDE)} --resume {shlex.quote(s['id'])}" + (" --fork-session" if fork else "")
-              + f" --remote-control {shlex.quote(name)}"
+              + f" {shlex.quote('--remote-control=' + name)}"
               + (f" -- {shlex.quote(message)}" if message else ""))
     tag = s["id"][:8] + ("-fork" if fork else "")
     return _launch(claude, s["title"], cwd, tag, use_tmux, tab_tmux)
@@ -694,7 +748,7 @@ def build_command(o):
     argv = [CLAUDE]
     name = (o.get("name") or "").strip()
     if name:
-        argv += ["--name", name[:120]]
+        argv += ["--name", name.lstrip("-").strip()[:120] or "session"]
     model = (o.get("model") or "").strip()
     if model:
         if not _SAFE_NAME.match(model):
@@ -729,7 +783,8 @@ def build_command(o):
     if extra:
         argv += ["--append-system-prompt", extra]
     if o.get("remote", True):
-        argv += ["--remote-control", rc_name(name or os.path.basename(cwd.rstrip("/")) or "new")]
+        # one word: as two, a name beginning with "-" would be read as another option
+        argv += ["--remote-control=" + rc_name(name or os.path.basename(cwd.rstrip("/")) or "new")]
     msg = (o.get("message") or "").strip()
     if o.get("ultracode"):
         if not msg:
@@ -844,9 +899,46 @@ def _pane(lv):
     return t.rsplit(".", 1)[-1] if "%" in t else t
 
 
+def _inside(pid, top):
+    """Is process pid the process top, or started (at any depth) by it?"""
+    for _ in range(40):
+        if pid == top:
+            return True
+        if pid <= 1:
+            return False
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def _owns(pane, pid):
+    """Does this terminal really belong to process pid? (Another tmux can use the same number.)"""
+    q = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"],
+                       capture_output=True, text=True).stdout.strip()
+    return q.isdigit() and _inside(pid, int(q))
+
+
 def _screen(pane):
     return subprocess.run(["tmux", "capture-pane", "-p", "-t", pane],
                           capture_output=True, text=True).stdout
+
+
+def _input_box(text):
+    """What is in the input box at the bottom of a Claude screen: from its last prompt sign
+    to the line below it."""
+    lines = text.splitlines()
+    at = [i for i, l in enumerate(lines) if l.startswith("❯")]
+    if not at:
+        return ""
+    out = [lines[at[-1]][1:]]
+    for l in lines[at[-1] + 1:]:
+        if l.startswith("─"):
+            break
+        out.append(l)
+    return "\n".join(out)
 
 
 def _input_box_empty(text):
@@ -933,6 +1025,8 @@ def _set_remote(sid, on):
                        "app from now on can be switched)")
     if lv["status"] in WORKING:
         return False, "it is busy working; try again when it has finished"
+    if not _owns(pane, lv["pid"]):
+        return False, "its terminal belongs to something else; nothing typed"
     if not _box_empty(pane):
         return False, ("its input box isn't empty, or it is asking you something; "
                        "nothing typed")
@@ -2055,10 +2149,15 @@ def close_session(p):
     pid = p["pid"]
     how = ""
     pane = p["tmux"].rsplit(".", 1)[-1] if "%" in p["tmux"] else ""
-    if pane and p["status"] not in WORKING and _box_empty(pane):
-        subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/exit"])
-        time.sleep(0.8)
-        subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    typed = False
+    if pane and p["status"] not in WORKING and _owns(pane, pid):
+        with pane_lock(pane) as mine:
+            if mine and _box_empty(pane):
+                subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "/exit"])
+                typed = _wait(lambda: "/exit" in _input_box(_screen(pane)), 3)
+                if typed:
+                    subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
+    if typed:
         how = "typed /exit"
         if _wait(lambda: not _alive(pid), 10):
             return True, "closed (" + how + ")"

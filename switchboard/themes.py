@@ -128,9 +128,12 @@ button:hover {{ background: {border}; }}
 button:disabled {{ color: {dim}; }}
 button.suggested-action {{ background: {accent}; color: {sel}; border-color: {accent}; }}
 button.destructive-action {{ background: {red}; color: #ffffff; border-color: {red}; }}
+button.suggested-action:disabled, button.destructive-action:disabled {{ background: {bg2};
+    color: {dim}; border-color: {border}; }}
 headerbar button {{ background: transparent; border-color: transparent; }}
 headerbar button:hover {{ background: {border}; }}
 headerbar button.suggested-action {{ background: {accent}; color: {sel}; }}
+headerbar button.suggested-action:disabled {{ background: {bg2}; color: {dim}; }}
 treeview.view, textview, textview text, list, scrolledwindow viewport, iconview {{
     background-color: {bg}; color: {fg}; }}
 treeview.view:selected, treeview.view:selected:focus, list row:selected {{

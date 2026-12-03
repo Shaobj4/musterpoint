@@ -46,7 +46,7 @@ class FilePanel(Gtk.Box):
                        "session</span></small>")
         top.set_line_wrap(True)
         self.pack_start(top, False, False, 0)
-        self.list = Gtk.ListBox()
+        self.list = Gtk.ListBox(activate_on_single_click=False)   # one click previews, two open
         self.list.connect("row-selected", lambda _l, r: r is not None and self.show(r.path))
         self.list.connect("row-activated", lambda _l, r: self.open(r.path))
         sw = Gtk.ScrolledWindow()

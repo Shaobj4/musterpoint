@@ -12,16 +12,19 @@ import os
 import re
 import shlex
 import shutil
+import unicodedata
 
 from . import core
 
 TAIL = 4 * 1024 * 1024
-FENCE = re.compile(r"(?ms)^ {0,3}```([\w+-]*)[^\n]*\n(.*?)^ {0,3}```")
+FENCE = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,})([\w+-]*)[^\n]*\n(.*?)^ {0,3}\1[`~]*[ \t]*$")
 SHELLS = ("", "bash", "sh", "shell", "console", "zsh")
 READ = re.compile(r"\bRead (?:all of )?[`\"“]?((?:/|~/)[^`\"”\n]*?\.(?:md|txt))(?![\w/])")
 FLAGS = {"--model": "model", "--effort": "effort", "--permission-mode": "permission",
          "--name": "name", "-n": "name"}
 META = set(";|&<>$`\\\n(){}*?!#")       # anything the shell would act on
+LONGEST = 3000                  # letters: anything longer isn't offered, rather than cut short
+PERMITTED = ("manual", "plan", "acceptEdits", "auto", "dontAsk")     # never: skip every check
 SKIPS = re.compile(r"dangerously|bypassPermissions|skip-permissions", re.I)
 
 
@@ -47,7 +50,21 @@ def last_message(path):
 
 
 def _plain(line):
-    return "".join(c for c in line if c.isprintable()).strip()
+    """One line, exactly as it will be shown and used: no invisible letters, and one space
+    where there were several, so nothing can hide."""
+    out = []
+    for c in line:
+        if c.isspace():
+            out.append(" ")
+        elif unicodedata.category(c)[0] != "C" and c not in "\u034f\u115f\u1160\u2800\u3164\uffa0" \
+                and not "\ufe00" <= c <= "\ufe0f" and not "\U000e0100" <= c <= "\U000e01ef":
+            out.append(c)
+    return " ".join("".join(out).split())
+
+
+def _mixes_direction(text):
+    """Right-to-left letters can make a command read in another order than it runs."""
+    return any(unicodedata.bidirectional(c) in ("R", "AL", "AN") for c in text)
 
 
 def _claude(line, cwd):
@@ -70,6 +87,8 @@ def _claude(line, cwd):
     if META & set(re.sub(r"\"[^\"]*\"", "", bare)) or re.search(r"[$`\\]", bare):
         return None
     words = words[1:]
+    if any(SKIPS.search(w) for w in words):           # also after quotes are taken away
+        return None
     while words:
         w = words.pop(0)
         name, eq, val = w.partition("=")
@@ -78,6 +97,8 @@ def _claude(line, cwd):
                 if not words:
                     return None
                 val = words.pop(0)
+            if not val.strip() or val.lstrip().startswith("-"):
+                return None                           # it could be read as another option
             o[FLAGS[name]] = val
         elif w == "--":
             if len(words) != 1:
@@ -88,7 +109,7 @@ def _claude(line, cwd):
         else:
             o["message"] = w
     if o.get("effort", "low") not in core.EFFORTS or \
-            o.get("permission", "manual") not in core.PERMISSIONS:
+            o.get("permission", "manual") not in PERMITTED:
         return None
     return o
 
@@ -115,12 +136,13 @@ def steps(s, text=None):
     out, seen = [], set()
 
     def add(step):
-        if step["show"] not in seen and len(out) < 6:
+        if step["show"] not in seen and len(out) < 6 and len(step["show"]) <= LONGEST and not (
+                step["kind"] == "type" and _mixes_direction(step["show"])):
             seen.add(step["show"])
             out.append(step)
     # what it wrote in code blocks, then short pieces of `code`, then plain lines
     lines = []
-    for lang, body in FENCE.findall(text):
+    for _ticks, lang, body in FENCE.findall(text):
         body = body.replace("\\\n", " ")
         ls = [l for l in (_plain(re.sub(r"^\s*[$❯]\s+", "", l)) for l in body.split("\n"))
               if l and not l.startswith("#")]
@@ -135,24 +157,25 @@ def steps(s, text=None):
             f = os.path.expanduser(m[1])
             if os.path.isfile(f):
                 msg = re.sub(r"^(?:[-*>]|\d+[.)])\s+", "", line).strip("`*>\"“” ")
-                add({"kind": "read", "file": f, "show": msg[:4000], "cwd": cwd})
+                add({"kind": "read", "file": f, "show": msg, "cwd": cwd})
                 continue
         if re.match(r"^(cd\s.*&&\s*)?claude(\s|$)", line):
             o = _claude(line, cwd)
             if o:
-                add({"kind": "claude", "show": line[:4000], "opts": o})
+                add({"kind": "claude", "show": line, "opts": o})
                 continue
             if not block and not re.match(r"^(cd\s.*&&\s*)?claude\s+[-\"']", line):
                 continue                              # "claude is ..." in a sentence
-            add({"kind": "type", "show": line[:4000], "cwd": cwd})
-        elif block and len(line) <= 2000 and _runs(line, cwd):
+            add({"kind": "type", "show": line, "cwd": cwd})
+        elif block and _runs(line, cwd):
             add({"kind": "type", "show": line, "cwd": cwd})
     order = {"read": 0, "claude": 1, "type": 2}
     return sorted(out, key=lambda x: order[x["kind"]])
 
 
 def skips_checks(step):
-    return bool(SKIPS.search(step["show"]))
+    """Might it turn off Claude's permission checks? (Quotes can split a word in two.)"""
+    return bool(SKIPS.search(step["show"]) or SKIPS.search(re.sub(r"[\"'\\]", "", step["show"])))
 
 
 def options(s, step):
@@ -160,6 +183,8 @@ def options(s, step):
     from . import handover
     if step["kind"] == "claude":
         o = dict(step["opts"])
+        if o.get("permission") not in (None, "") + PERMITTED:
+            o["permission"] = ""
     else:
         o = dict(handover.settings_of(s["path"]), cwd=step["cwd"], remote=True, message=step["show"])
     o.setdefault("name", handover.part_name(s["title"]))
@@ -171,8 +196,15 @@ ASK = ('printf "%s\\n\\n" "Switchboard typed this for you. Nothing has run yet: 
        'or Ctrl+C to cancel."; trap "exec bash" INT; read -r -e -i "$1" c && trap - INT && eval "$c"; exec bash')
 
 
-def do(s, step, start_session=None, launch=None):
-    """Carry out a step you have said Yes to. Returns (ok, message)."""
+def command(o):
+    """The whole command a new session would be started with, as you would type it."""
+    argv, problem = core.build_command(dict(o))
+    return ("", problem) if problem else (shlex.join(["claude"] + argv[1:]), "")
+
+
+def do(s, step, start_session=None, launch=None, opts=None):
+    """Carry out a step you have said Yes to (opts: the settings you were shown).
+    Returns (ok, message)."""
     if step["kind"] == "type":
         cwd = step["cwd"]
         if not os.path.isdir(cwd):
@@ -180,4 +212,4 @@ def do(s, step, start_session=None, launch=None):
         cmd = shlex.join(["bash", "-c", ASK, "bash", step["show"]])
         ok, msg = (launch or core._launch)(cmd, "Press Enter to run: " + s["title"][:24], cwd, "type-" + s["id"][:8])
         return ok, msg + ": the command is typed there, not run" if ok else msg
-    return (start_session or core.start_session)(options(s, step))
+    return (start_session or core.start_session)(opts or options(s, step))

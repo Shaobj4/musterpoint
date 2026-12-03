@@ -48,7 +48,7 @@ def add(sid, item, how, text="", section=""):
                 got[0] = k
                 return
             c.pop(k)
-        c[cid] = {"sid": sid, "item": item, "how": how, "text": clean(text),
+        c[cid] = {"sid": sid, "item": item, "how": how, "text": clean(text, 20000),
                   "state": "queued", "when": time.time(), "evidence": "",
                   "section": section}
     core.update_state(put)

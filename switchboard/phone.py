@@ -220,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(b))),
                      ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
-                     ("Referrer-Policy", "no-referrer"), ("X-Frame-Options", "DENY"),
+                     ("Referrer-Policy", "same-origin"), ("X-Frame-Options", "DENY"),
                      ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
                       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"), *extra):
             self.send_header(k, v)

@@ -11,7 +11,7 @@ tries from one address, or 25 from all addresses together. It can list sessions 
 Anyone with both access to your Tailscale network and the passcode can open your sessions.
 
 **Picking up a next step** uses text that a session wrote, which may have come from a web page or a
-file. So it always shows you exactly what would be started or typed, and waits for your Yes. It
+file. So it shows you the whole command or text, starts exactly that, and waits for your Yes. It
 starts only new Claude sessions, and never one that turns off permission checks. Any other command
 is typed into a terminal without pressing Enter.
 

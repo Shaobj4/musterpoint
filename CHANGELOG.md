@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.1
+
+**Security: please update from 0.8.0.**
+
+- **Pick up the next step** could be tricked, by quote marks inside a word or by a session name
+  that looks like an option, into offering a session with permission checks off and no warning.
+  It now checks every word, shows the whole command, and starts exactly what it showed. Long
+  steps are left out rather than cut short, and invisible letters are removed.
+- A session name beginning with "-" can no longer be read as an option when a session is opened.
+- **Phone page**: signing in from a real browser was refused. It works now.
+- Typing into a session: Enter is pressed only when the text is in the input box itself and the
+  session is still free; slow screens are waited for; text ending in ";" arrives whole.
+- Pause and reboot, and Phone on/off, check that the terminal belongs to the session.
+- Long answers are no longer cut at 600 letters.
+- Files panel: one click previews, two open. Disabled main buttons look disabled in every theme.
+- Opening a session: says so when Claude Code isn't found or the terminal closes at once; knows
+  Ptyxis, Ghostty, Foot and GNOME Console; works when Switchboard was started inside tmux.
+- A first start no longer offers to reopen sessions it never saw.
+
 ## 0.8.0
 
 - **Goose, Qwen Code, Crush and Aider** join Claude, Codex and OpenCode in the list, search and

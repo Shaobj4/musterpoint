@@ -67,19 +67,7 @@ def request_text(path):
             "Then stop, and do no other work.")
 
 
-def _inside(pid, top):
-    """Is process pid the process top, or started (at any depth) by it?"""
-    for _ in range(40):
-        if pid == top:
-            return True
-        if pid <= 1:
-            return False
-        try:
-            with open(f"/proc/{pid}/stat") as fh:
-                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            return False
-    return False
+_inside = core._inside
 
 
 def type_into(lv, text):
@@ -120,20 +108,32 @@ def _type(lv, pane, text):
         return False, "its terminal belongs to something else; nothing typed"
     if not _put(pane, text):
         return False, "the terminal didn't accept the text"
-    time.sleep(1.0)
     squash = lambda t: "".join(t.split())
-    seen = squash(core._screen(pane))
-    if squash(text)[-24:] not in seen and "[Pastedtext" not in seen:
+    want = squash(text)[-24:]
+
+    def arrived():
+        box = squash(core._input_box(core._screen(pane)))
+        return want in box or "[Pastedtext" in box
+    time.sleep(0.5)
+    if not core._wait(arrived, 6):                    # a busy screen can be slow to draw it
         return False, "the text didn't arrive whole, so Enter was not pressed; look at its window"
+    now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
+    if now and (now["status"] in core.WORKING or now["status"] == "waiting"):
+        return False, ("it started something else while the text was going in, so Enter was not "
+                       "pressed; look at its window")
     r = subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
     if r.returncode:
         return False, "the text is in its box, but Enter couldn't be pressed; look at its window"
+    if not core._wait(lambda: not arrived(), 4):      # a last "\\" makes Enter a new line, say
+        return False, "Enter was pressed, but the text is still in its box; look at its window"
     return True, "asked"
 
 
 def _put(pane, text):
     """Put text in the input box without pressing Enter."""
     if "\n" not in text and "\t" not in text:
+        if text.endswith(";"):                        # tmux would take it as "next command"
+            text = text[:-1] + "\\;"
         return subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text]).returncode == 0
     # As one paste (marked as such), so a line break is never taken as Enter.
     buf = f"switchboard-{os.getpid()}-{time.time_ns()}"
