@@ -110,6 +110,7 @@ class Sessions(Gtk.Window):
         super().__init__(title="Switchboard")
         self._start_view = view
         self.sessions, self.live, self.by_id = [], {}, {}
+        self.needs_note = ""                         # what the last button on Needs you did
         self.drafts = {}                             # half-typed answers, kept across redraws
         self.todo_open = set()                       # Answers inbox groups left open
         self.ui = _load_ui()
@@ -722,7 +723,14 @@ class Sessions(Gtk.Window):
                          "looks for proof. Either is sent when the session is open and free."
                          "</small>")
         self.needs_box.pack_start(intro, False, False, 0)
-        any_ = False
+        if self.needs_note:
+            card = Gtk.Box(spacing=8)
+            card.get_style_context().add_class("sb-card")
+            n = Gtk.Label(xalign=0, label=self.needs_note)
+            n.set_line_wrap(True)
+            card.pack_start(n, True, True, 0)
+            self.needs_box.pack_start(card, False, False, 0)
+        any_ = self.render_claims(st)
         for sid, lv in sorted(self.live.items()):
             if lv["status"] != "waiting":
                 continue
@@ -749,14 +757,14 @@ class Sessions(Gtk.Window):
                               "sent or checked", lambda s=s, it=it: self.dismiss(s, it))
                 row.pack_end(b, False, False, 0)
                 if TODO_FILE:
-                    b = self._btn(None, "mail-send-symbolic", "Send to your to-do list",
+                    b = self._btn("Add to my to-do list", None, "Moves it to your to-do list. "
+                                  "Nothing is sent to the session",
                                   lambda s=s, it=it: self.send_todo(s, it))
                     row.pack_end(b, False, False, 0)
                 card.pack_start(row, False, False, 0)
                 card.pack_start(self._answer_row(s, it), False, False, 0)
             self.needs_box.pack_start(card, False, False, 0)
             any_ = True
-        any_ = self.render_claims(st) or any_
         if TODO_FILE:
             any_ = self.render_todo() or any_
         if not any_:
@@ -786,6 +794,11 @@ class Sessions(Gtk.Window):
     def claim(self, s, it, how, entry):
         claims.add(s["id"], it, how, entry.get_text())
         entry.set_text("")
+        t = s["title"][:50]
+        self.note((f"✉ Your answer to “{it[:70]}” " if how == "answer" else
+                   f"🔎 “{it[:70]}” will be checked: the question ") + (
+            f"goes to “{t}” as soon as it is free. " if s["id"] in self.live else
+            f"waits until you open “{t}”. ") + "Follow it in the box below.")
         self.say(f"  {'✉ answer' if how == 'answer' else '🔎 to be checked'}: {it[:60]}"
                  + ("" if s["id"] in self.live else " (waits until that session is open)"))
         self.after_claim()
@@ -802,7 +815,9 @@ class Sessions(Gtk.Window):
                    "my_word": "✋ marked done by you", "not_done": "❌ not done"}
 
     def render_claims(self, st):
-        rows = sorted(st["claims"].items(), key=lambda kv: kv[1]["when"], reverse=True)[:60]
+        busy = claims.OPEN + ("not_done",)           # what still needs something comes first
+        rows = sorted(st["claims"].items(), key=lambda kv: (kv[1]["state"] not in busy,
+                                                            -kv[1]["when"]))[:60]
         if not rows:
             return False
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1157,10 +1172,20 @@ class Sessions(Gtk.Window):
     def todo_do(self, fn, it, word, *args):
         try:
             fn(TODO_FILE, it, *args)
+            name = it["text"].replace("**", "")[:70]
+            where = short_dir(TODO_FILE)
+            self.note({
+                todo.answer: f"💾 “{name}” is ticked in {where} with your answer. No session was told. "
+                + ("" if it["kind"] == "Decide" else "It is now under “Answered: check it's really "
+                   "done”, at the bottom of this page."),
+                todo.checked: f"✅ Checked: “{name}”. Written in {where}.",
+                todo.my_word: f"✋ Marked done by you: “{name}”, in {where}.",
+                todo.reopen: f"↩ “{name}” is open again in {where}."}.get(fn, word))
             self.say(f"  ✓ {word}: {it['text'][:70]}")
             self.drafts.pop(("todo", it["section"], it["raw"]), None)
         except (todo.Changed, OSError) as e:
             self.say(f"  ⚠ not saved: {e}")
+            self.note(f"⚠ Not saved: {e}. What you typed is kept.")
         if not self.mic_active():                    # drafts survive a redraw; speech wouldn't
             self.render_needs()
         self._nav_sig = None
@@ -1184,8 +1209,13 @@ class Sessions(Gtk.Window):
         card.pack_start(top, False, False, 0)
         return card
 
-    def dismiss(self, s, item):
+    def note(self, text):
+        """Say at the top of Needs you what the last button did and what happens next."""
+        self.needs_note = text
+
+    def dismiss(self, s, item, note=""):
         update_state(lambda st: st["dismissed"].setdefault(s["id"], []).append(item))
+        self.note(note or f"Hidden: “{item[:80]}”. Nothing was sent or checked.")
         self.say(f"  ✓ ticked off: {item[:70]}")
         self.render_needs()
         self._nav_sig = None
@@ -1194,7 +1224,13 @@ class Sessions(Gtk.Window):
     def send_todo(self, s, item):
         msg = add_to_todo(s["title"], item)
         self.say(f"  📨 {item[:60]} — {msg}")
-        self.dismiss(s, item)
+        if "to-do list" not in msg or not msg.startswith(("added", "already")):
+            self.note(f"⚠ {item[:80]}: {msg}. It is still here.")
+            self.render_needs()
+            return
+        self.dismiss(s, item, f"📨 “{item[:80]}” is {'now' if msg.startswith('added') else 'already'} on "
+                     f"your to-do list ({short_dir(TODO_FILE)}). You'll find it further down this page, "
+                     f"under {todo.kind_of(item)}. Nothing was sent to the session.")
 
     def build_list(self):
         self.store = Gtk.ListStore(str, bool, str, str, str, str, str, float, float, str, str)
@@ -2183,7 +2219,9 @@ class Sessions(Gtk.Window):
         ids = [i for i in self.selected_ids() if i in self.by_id]
         m = Gtk.Menu()
 
-        def add(label, cb, sensitive=True, menu=m):
+        def add(label, cb, sensitive=True, menu=m, why=""):
+            if why and not sensitive:
+                label += f"   ({why})"                # say why it can't be used
             it = Gtk.MenuItem(label=label)
             it.connect("activate", lambda *_: cb())
             it.set_sensitive(sensitive)
@@ -2217,12 +2255,15 @@ class Sessions(Gtk.Window):
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
                 bool(ids))
         m.append(Gtk.SeparatorMenuItem())
-        add("💬 Next message…", self.on_next, open_)
+        add("💬 Next message…", self.on_next, open_,
+            why="select one open session" if not one else "open the session first")
         add("✉ Send a message to the open ones…", self.on_send,
-            any(i in self.live for i in ids))
-        add("🤝 Hand over and continue in a new session…", self.on_handover, one)
-        add("Fork (open a copy to try another direction)", self.on_fork, one)
-        add("🧹 Safe to retire?", self.on_retire, one)
+            any(i in self.live for i in ids), why="none of these is open: open one first")
+        add("🤝 Hand over and continue in a new session…", self.on_handover, one,
+            why="select just one")
+        add("Fork (open a copy to try another direction)", self.on_fork, one,
+            why="select just one")
+        add("🧹 Safe to retire?", self.on_retire, one, why="select just one")
         add("Export to Markdown…", self.on_export, one)
         add("Copy resume command", self.copy_resume, one)
         add("Move to folder…", self.on_move, bool(ids))

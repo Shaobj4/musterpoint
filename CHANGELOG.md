@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- Needs you: "Answered and being checked" is at the top; a line says where each item went and
+  what happens next; the envelope is now "Add to my to-do list", and an item is only hidden
+  once it has really been saved there.
+- Greyed-out menu options say why.
+
 ## 0.6.0
 
 - **Phone page** (menu; off by default): a private page on your Tailscale network, with a
