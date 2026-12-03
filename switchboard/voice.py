@@ -60,6 +60,7 @@ class Recording:
 
     def __init__(self):
         _sweep()
+        self.loudness = None                          # 0 (silence) to 1, known after stop()
         fd, self.path = tempfile.mkstemp(prefix="switchboard-voice-", suffix=".wav")   # 0600
         os.close(fd)
         try:
@@ -99,11 +100,26 @@ class Recording:
         try:
             if os.path.getsize(self.path) < 8000:
                 return False, "nothing was recorded (is the microphone on?)"
+            self.loudness = _loudness(self.path)
             return transcribe(self.path)
         except Exception as e:                        # the button must always come back
             return False, str(e)
         finally:
             self._delete()
+
+
+def _loudness(path):
+    """The loudest moment of a 16-bit recording, 0 to 1, or None."""
+    import array
+    import wave
+    try:
+        with wave.open(path) as w:
+            if w.getsampwidth() != 2:
+                return None
+            a = array.array("h", w.readframes(w.getframerate() * LIMIT))
+        return max(max(a), -min(a)) / 32768 if a else 0.0
+    except (OSError, EOFError, ValueError, wave.Error):
+        return None
 
 
 def transcribe(path):

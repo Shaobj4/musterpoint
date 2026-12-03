@@ -45,6 +45,16 @@ def button(widget, say):
         else:
             say(f"🎤 {text}")
 
+    def watch(rec):
+        """Say so if the recording ends by itself (the limit, or the microphone went)."""
+        if st["gone"] or st["rec"] is not rec:
+            return False
+        if rec.proc.poll() is None:
+            return True
+        say(f"🎤 recording stopped by itself (the limit is {voice.LIMIT // 60} minutes)")
+        click(b)
+        return False
+
     def click(_b):
         if st["rec"] is None:
             try:
@@ -53,6 +63,7 @@ def button(widget, say):
                 say(f"🎤 couldn't record: {e}")
                 return
             b.set_label("⏹ Stop")
+            GLib.timeout_add_seconds(1, watch, st["rec"])
             return
         rec, st["rec"] = st["rec"], None
         st["busy"] = True

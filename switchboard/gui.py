@@ -270,6 +270,10 @@ class Sessions(Gtk.Window):
                  if b.get_active() else "graphics memory (faster)")
                  + (f"; stopped the running copy ({stopped}) so it restarts that way" if stopped else ""))
 
+    def show_voice(self):
+        from .voicesetup import VoiceSetup
+        self._voice = VoiceSetup(self)
+
     def show_appearance(self):
         from .appearance import AppearanceDialog
         if getattr(self, "_appearance", None) is None:
@@ -358,6 +362,7 @@ class Sessions(Gtk.Window):
         item("Full screen   (F11)", self.toggle_fullscreen)
         item("Summarise and sort every session…", self.on_summarise_all)
         item("Appearance…   (theme, density, size)", self.show_appearance)
+        item("🎤 Voice set-up…", self.show_voice)
         self.cpu_model = Gtk.CheckButton(label="Run my local model in normal memory")
         self.cpu_model.set_tooltip_text(
             "For Switchboard's own copy of the model (used when no other model server is "

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- **Second opinion** on an "I did it" check: a fresh session looks for proof without being
+  told the first result. If it says not done, the item goes back on your list.
+- **Voice set-up** (menu): finds the speech program and model, tests the microphone, and
+  says if the recording is almost silent.
+- The microphone button says so when a recording ends by itself.
+
 ## 0.5.0
 
 - **Answers and proof** (Needs you): type an answer and it goes to the session that asked.
