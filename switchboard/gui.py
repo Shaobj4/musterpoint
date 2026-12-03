@@ -813,8 +813,13 @@ class Sessions(Gtk.Window):
                             if c["state"] == "queued" and c.get("why") else "")
                          + (f"\n<small>Session says: {_esc(c['evidence'])}</small>"
                             if c["evidence"] else "")
+                         + self.second_markup(c)
                          + f"\n<small><span alpha='60%'>{_esc(t[:60])}</span></small>")
             row.pack_start(l, True, True, 0)
+            if claims.can_second(c):
+                row.pack_end(self._btn("Second opinion…", None, "A fresh session checks it without "
+                             "being told the first result",
+                             lambda cid=cid, c=c: self.on_second(cid, c)), False, False, 0)
             if c["state"] in claims.OPEN + ("not_done",):
                 row.pack_end(self._btn("Undo" if c["state"] == "queued" else "Stop tracking", None,
                              "Put it back on your list. A message already sent can't be taken back",
@@ -834,8 +839,41 @@ class Sessions(Gtk.Window):
         self.needs_box.pack_start(card, False, False, 0)
         return True
 
+    def second_markup(self, c):
+        two = c.get("second")
+        if not two:
+            return ""
+        word = {"asked": "🔎 being checked", "confirmed": "✅ agrees it's done",
+                "not_done": "❌ not done", "cannot_check": "❔ can't tell"}.get(two["state"], "")
+        return f"\n<small>Second opinion: {word}" + (
+            f": {_esc(two['evidence'])}" if two["evidence"] else "") + "</small>"
+
+    def on_second(self, cid, c):
+        s = self.by_id.get(c["sid"])
+        if not s:
+            self.say("That session's conversation can't be found.")
+            return
+        if not self.confirm("Open a fresh Claude session to check this?\n\n"
+                            f"<b>{_esc(c['item'][:200])}</b>\n\nIt isn't told the first result, and "
+                            "it is told to change nothing. It uses some of your Claude allowance. "
+                            "It is a stronger check, but still not proof.", "Check"):
+            return
+        r = claims.ask_second(cid, s["path"], s.get("cwd") or HOME)
+        if r is None:
+            return
+        cwd = s.get("cwd") if s.get("cwd") and os.path.isdir(s["cwd"]) else HOME
+        ok, why = start_session({"cwd": cwd, "name": "Second opinion", "remote": True,
+                                 "message": r[1]})
+        if not ok:
+            claims.drop_second(cid)
+        self.say(f"  {'🔎' if ok else '❌'} second opinion on {c['item'][:50]} — {why}")
+        self.after_claim()
+
     def check_claims(self, live):
         changed = False
+        for cid, c, v, ev in claims.collect_second():
+            changed = True
+            self.say(f"  Second opinion, {v.replace('_', ' ')}: {c['item'][:50]} — {ev[:90]}")
         for cid, c, v, ev in claims.collect():
             changed = True
             if c["sid"] == claims.TODO:
