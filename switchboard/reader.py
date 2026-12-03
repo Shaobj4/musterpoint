@@ -45,10 +45,10 @@ def _rgba(hexcol, a):
     return "rgba(%d,%d,%d,%s)" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
 
 
-def render(entries, who="Claude"):
+def render(entries, who_name="Claude"):
     """Entries as safe HTML (raw HTML shown as text, only web and mail links)."""
     md = _md()
-    parts = []
+    parts, run = [], None
     shown = entries
     cut = 0
     if len(entries) > MAX_ENTRIES:
@@ -56,28 +56,42 @@ def render(entries, who="Claude"):
         shown = entries[:100] + [None] + entries[-(MAX_ENTRIES - 100):]
     for e in shown:
         if e is None:
+            run = None
             parts.append(f'<div class="cut">… {cut} steps in the middle are left out here. '
                          'Export to Markdown to read everything.</div>')
             continue
         when = html.escape(e.get("ts", "")[11:16])
-        if e["role"] == "user":
-            body = html.escape(e["text"]).replace("\n", "<br>")
-            parts.append(f'<div class="msg user"><div class="who">You <span>{when}</span></div>'
-                         f'<div class="body">{body}</div></div>')
-        elif e["role"] == "claude":
-            md.reset()
-            parts.append(f'<div class="msg claude"><div class="who">{html.escape(who)} <span>{when}</span>'
-                         f'</div><div class="body">{md.convert(e["text"])}</div></div>')
-        else:
+        if e["role"] == "tool":
             res = (f'<div class="res-h">result</div><pre>{html.escape(e["result"])}</pre>'
                    if e.get("result") else "")
-            parts.append(f'<details class="tool"><summary>🔧 {html.escape(e["text"])}</summary>'
-                         f'<pre>{html.escape(e.get("input", ""))}</pre>{res}</details>')
+            one = (f'<details class="tool"><summary>🔧 {html.escape(e["text"])}</summary>'
+                   f'<pre>{html.escape(e.get("input", ""))}</pre>{res}</details>')
+            if run:                                  # steps in a row share one fold
+                run.append(one)
+            else:
+                run = [one]
+                parts.append(run)
+            continue
+        run = None
+        first = html.escape(" ".join(e["text"].split())[:110])
+        if e["role"] == "user":
+            who, cls = "You", "user"
+            body = html.escape(e["text"]).replace("\n", "<br>")
+        else:
+            who_, cls = who_name, "claude"
+            who = html.escape(who_)
+            md.reset()
+            body = md.convert(e["text"])
+        parts.append(f'<details class="msg {cls}" open><summary class="who">{who} <span>{when}</span>'
+                     f'<i class="peek">{first}</i></summary><div class="body">{body}</div></details>')
+    parts = [p if isinstance(p, str) else
+             f'<details class="steps"><summary>🔧 <b>{len(p)}</b> step{"s" if len(p) != 1 else ""}'
+             f'</summary>{"".join(p)}</details>' for p in parts]
     # Only web and mail links survive (no javascript:, file:, data: ...).
     return [re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', p) for p in parts]
 
 
-def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7"):
+def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7", body=""):
     from .agents import NAMES, agent_of
     parts = render(entries, NAMES[agent_of(s)])
     title = html.escape(s["title"])
@@ -100,13 +114,22 @@ code {{ background: rgba(127,127,127,.18); padding: 1px 4px; border-radius: 4px;
 pre code {{ background: none; padding: 0; }}
 table {{ border-collapse: collapse; margin: 8px 0; font-size: 14px; }}
 td, th {{ border: 1px solid rgba(127,127,127,.35); padding: 4px 8px; }}
+summary.who {{ cursor: pointer; list-style: none; }}
+summary.who::-webkit-details-marker {{ display: none; }}
+.peek {{ display: none; font-weight: 400; opacity: .75; margin-left: 10px; font-style: normal; }}
+details.msg:not([open]) .peek {{ display: inline; }}
+details.msg:not([open]) {{ padding: 6px 14px; margin: 5px 0; }}
+details.msg:not([open]) .who {{ margin: 0; }}
+details.steps {{ margin: 4px 0 4px 10px; font-size: 13px; opacity: .8; }}
+details.steps > summary {{ cursor: pointer; }}
+body.nosteps details.steps {{ display: none; }}
 details.tool {{ margin: 4px 0 4px 14px; font-size: 13px; opacity: .75; }}
 details.tool summary {{ cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 details.tool[open] {{ opacity: 1; }}
 .res-h {{ font-size: 11px; opacity: .6; margin-top: 4px; }}
 .cut {{ text-align:center; opacity:.6; margin: 24px 0; font-style: italic; }}
 a {{ color: {accent}; }}
-</style></head><body>
+</style></head><body class="{body}">
 <h1 class="t">{title}</h1>
 <div class="meta">{html.escape(short_dir(s.get('cwd','')))} · last active {html.escape(ago(s['mtime']))} ·
 {len(entries)} steps · {html.escape(size_h(s['size']))}</div>

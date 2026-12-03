@@ -40,6 +40,21 @@ class Chat(Gtk.Box):
                                 lambda: win.show_in_app(self.s["id"]))
         bar.pack_end(self.app_btn, False, False, 0)
         self.pack_start(bar, False, False, 0)
+        fold = Gtk.Box(spacing=6, margin_start=8, margin_end=8, margin_bottom=4)
+        fold.pack_start(Gtk.Label(label="Steps:"), False, False, 0)
+        self.steps = Gtk.ComboBoxText()
+        for k, n in (("hide", "Hidden"), ("fold", "Folded"), ("open", "Shown in full")):
+            self.steps.append(k, n)
+        self.steps.set_active_id(win.ui.get("chat_steps", "fold"))
+        if not self.steps.get_active_id():
+            self.steps.set_active_id("fold")
+        self.steps.connect("changed", lambda *_: self.on_steps())
+        fold.pack_start(self.steps, False, False, 0)
+        fold.pack_start(win._btn("Minimise all", None, "Show each message as one line. Click a line "
+                                 "to open it", lambda: self.fold_all(False)), False, False, 0)
+        fold.pack_start(win._btn("Expand all", None, "Open every message",
+                                 lambda: self.fold_all(True)), False, False, 0)
+        self.pack_start(fold, False, False, 0)
         st = WebKit2.Settings()
         st.set_enable_javascript(True)                # for this program only:
         st.set_enable_javascript_markup(False)        # nothing in the page itself may run
@@ -52,7 +67,8 @@ class Chat(Gtk.Box):
         self.web = WebKit2.WebView(settings=st)
         self.web.connect("decide-policy", lambda w, d, k: Reader.on_policy(self, w, d, k))
         self.web.connect("load-changed", lambda _w, e: e == WebKit2.LoadEvent.FINISHED
-                         and self.js("window.scrollTo(0, document.body.scrollHeight)"))
+                         and (self.apply_steps(),
+                              self.js("window.scrollTo(0, document.body.scrollHeight)")))
         self.pack_start(self.web, True, True, 0)
         self.note = Gtk.Label(xalign=0, margin_start=12, margin_end=12)
         self.note.set_line_wrap(True)
@@ -65,7 +81,7 @@ class Chat(Gtk.Box):
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.set_size_request(-1, 64)
         sw.add(self.text)
-        frame = Gtk.Frame()
+        frame = Gtk.Frame(shadow_type=Gtk.ShadowType.NONE)
         frame.get_style_context().add_class("sb-reply")
         frame.add(sw)
         row.pack_start(frame, True, True, 0)
@@ -83,6 +99,21 @@ class Chat(Gtk.Box):
             self.web.evaluate_javascript(code, -1, None, None, None, None, None)
         else:
             self.web.run_javascript(code, None, None, None)
+
+    def on_steps(self):
+        self.win.ui["chat_steps"] = self.steps.get_active_id()
+        self.win.save_ui()
+        self.apply_steps()
+
+    def apply_steps(self):
+        m = self.steps.get_active_id()
+        self.js("document.body.className=" + json.dumps("nosteps" if m == "hide" else "")
+                + ";document.querySelectorAll('details.steps,details.tool').forEach(function(d){d.open="
+                + ("true" if m == "open" else "false") + "})")
+
+    def fold_all(self, on):
+        self.js("document.querySelectorAll('details.msg').forEach(function(d){d.open="
+                + ("true" if on else "false") + "})")
 
     def get_text(self):
         b = self.text.get_buffer()
@@ -168,11 +199,22 @@ class Chat(Gtk.Box):
         self.pos = pos
         if parts:
             # keep your place if you have scrolled up to read; otherwise follow along
-            self.js("(function(){var d=document,b=d.documentElement,low=window.innerHeight+"
-                    "window.scrollY>=b.scrollHeight-120,l=d.getElementById('log');if(!l)return;"
-                    "l.insertAdjacentHTML('beforeend'," + json.dumps("".join(parts)).replace(
-                        "<", "\\u003c") + f");while(l.children.length>{KEEP * 2})"
-                    "l.removeChild(l.firstChild);if(low)window.scrollTo(0,b.scrollHeight);})()")
+            html_ = json.dumps("".join(parts)).replace("<", "\\u003c")
+            opened = "true" if self.steps.get_active_id() == "open" else "false"
+            self.js(
+                "(function(){var d=document,b=d.documentElement,low=window.innerHeight+window.scrollY"
+                ">=b.scrollHeight-120,l=d.getElementById('log');if(!l)return;"
+                f"var t=d.createElement('template');t.innerHTML={html_};var c=t.content;"
+                f"c.querySelectorAll('details.steps,details.tool').forEach(function(x){{x.open={opened}}});"
+                # steps that carry straight on join the fold already there
+                "var f=c.firstElementChild,z=l.lastElementChild;"
+                "if(f&&z&&f.matches('details.steps')&&z.matches('details.steps')){"
+                "Array.from(f.children).forEach(function(x){if(x.matches('details.tool'))z.appendChild(x)});"
+                "var n=z.querySelectorAll('details.tool').length;"
+                "z.querySelector('summary').innerHTML='\\ud83d\\udd27 <b>'+n+'</b> step'+(n==1?'':'s');"
+                "f.remove()}l.appendChild(c);"
+                f"while(l.children.length>{KEEP * 2})l.removeChild(l.firstChild);"
+                "if(low)window.scrollTo(0,b.scrollHeight)})()")
 
     def show_state(self):
         lv = self.win.live.get(self.s["id"])

@@ -167,6 +167,16 @@ class Watcher:
             if s["mtime"] >= cutoff and self.jobs.qsize() < 2:
                 self.want_summary(s["id"])
 
+    def look_family(self):
+        from . import family
+        try:
+            found = family.look(self.sessions)
+            print(time.strftime("%H:%M:%S"), "family scan:", len(found), "possible links", flush=True)
+        except Exception as e:
+            print(time.strftime("%H:%M:%S"), "family scan failed:", e, flush=True)
+        finally:
+            self.looking = False
+
     def write_digest(self):
         try:
             ok, rec = make_digest(self.sessions)
@@ -242,6 +252,11 @@ class Watcher:
                         and not gpu_busy():
                     self.digesting = True            # once each morning, off the poll loop
                     threading.Thread(target=self.write_digest, daemon=True).start()
+                if n % 150 == 75 and not getattr(self, "looking", False):
+                    from . import family             # with the summaries: at most every 6 hours
+                    if time.time() - family.looked() > 6 * 3600:
+                        self.looking = True
+                        threading.Thread(target=self.look_family, daemon=True).start()
                 if n % 15 == 0:                     # every 30 s
                     if stop_own_llm_if_idle():
                         print(time.strftime("%H:%M:%S"), "stopped the idle model copy", flush=True)

@@ -23,7 +23,7 @@ HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "Continues"}
 
 def _data(st=None):
     d = (st or core.load_state()).get("family") or {}
-    return {"links": d.get("links") or {}, "no": d.get("no") or [], "expect": d.get("expect") or []}
+    return dict(d, links=d.get("links") or {}, no=d.get("no") or [], expect=d.get("expect") or [])
 
 
 def parent(sid, st=None):
@@ -198,6 +198,31 @@ def _scan_one(path):
                             r"(?:>\s{0,4}|tee\s{1,4}|open\(\s{0,4}[\"'])(" + NAME.pattern + ")", c[:60_000], re.I)]
     out["first"], out["wrote"] = sorted(set(out["first"])), sorted(set(out["wrote"]))[:60]
     return out
+
+
+def look(sessions):
+    """suggest(), remembered for waiting(). Returns the suggestions."""
+    found = suggest(sessions)
+
+    def put(st):
+        st.setdefault("family", {})["found"] = [list(x) for x in found][:200]
+        st["family"]["looked"] = time.time()
+    core.update_state(put)
+    return found
+
+
+def looked(st=None):
+    """When the last look was, or 0."""
+    return ((st or core.load_state()).get("family") or {}).get("looked") or 0
+
+
+def waiting(sessions, st=None):
+    """Remembered suggestions you haven't answered yet."""
+    st = st or core.load_state()
+    d, ids = _data(st), {s["id"] for s in sessions}
+    return [tuple(x) for x in (st.get("family") or {}).get("found") or []
+            if len(x) == 3 and x[0] in ids and x[1] in ids and x[0] not in d["links"]
+            and f"{x[0]}|{x[1]}" not in d["no"] and x[0] not in ancestors(x[1], st)]
 
 
 def suggest(sessions, progress=None):

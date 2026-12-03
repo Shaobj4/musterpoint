@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1
+
+- Chat view and reader: steps in a row share one fold (Hidden, Folded or Shown in full), and
+  any message can be minimised to one line, one at a time or all together.
+- A coloured badge shows which tool each session belongs to.
+- Sorting by Status: needs you, working, open, closed, then missing folders.
+- The family scan runs with the summaries; what it finds waits in Needs you.
+
 ## 0.7.0
 
 - **Codex and OpenCode** beside Claude: one list, a switch, search, reading, summaries, opening

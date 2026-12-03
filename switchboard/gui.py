@@ -29,14 +29,15 @@ import threading                              # noqa: E402
 import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, GLib, Pango    # noqa: E402
+from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
 from . import (agents, claims, context, family, handover, mic, nextmsg, retire,   # noqa: E402
                todo)
+from .badges import badge                      # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
 (C_ID, C_SEL, C_TITLE, C_DIR, C_WHEN, C_SIZE, C_STATUS, C_MTIME, C_BYTES,
- C_TITLE_MK, C_STATUS_MK) = range(11)
+ C_TITLE_MK, C_STATUS_MK, C_ICON) = range(12)
 UI = os.path.join(STATE, "ui.json")      # sort, window size, divider positions
 
 CSS = b"""
@@ -407,8 +408,13 @@ class Sessions(Gtk.Window):
         box.get_style_context().add_class("sb-seg")
         first = None
         for key, name in self.agent_names():
-            b = Gtk.RadioButton.new_with_label_from_widget(first, name)
+            b = Gtk.RadioButton.new_from_widget(first)
             first = first or b
+            inner = Gtk.Box(spacing=6)
+            if key != "all":
+                inner.pack_start(Gtk.Image.new_from_pixbuf(badge(key, 16)), False, False, 0)
+            inner.pack_start(Gtk.Label(label=name), False, False, 0)
+            b.add(inner)
             b.set_mode(False)
             b.set_active(self.agent == key)
             b.connect("toggled", lambda b, k=key: b.get_active() and self.set_agent(k))
@@ -437,6 +443,7 @@ class Sessions(Gtk.Window):
             agents.agent_of(s) == a for s in self.sessions)]
         if here != self.agents_here:
             self.agents_here = here
+            self.icon_col.set_visible(len(here) > 1)
             if self.agent != "all" and self.agent not in here:
                 self.agent = self.ui["agent"] = "all"
             self.fill_header()
@@ -981,6 +988,20 @@ class Sessions(Gtk.Window):
             card.pack_start(n, True, True, 0)
             self.needs_box.pack_start(card, False, False, 0)
         any_ = self.render_claims(st)
+        found = family.waiting(self.sessions, st)
+        if found:
+            card = Gtk.Box(spacing=8)
+            card.get_style_context().add_class("sb-card")
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(f"<b>🌳 {len(found)} possible family link{'s' if len(found) != 1 else ''}</b>\n"
+                         "<small>Sessions that look like they continue older ones</small>")
+            card.pack_start(l, True, True, 0)
+            card.pack_end(self._btn("Review…", None, "Say yes or no to each",
+                                    lambda: self.show_suggestions(family.waiting(self.sessions))),
+                          False, False, 0)
+            self.needs_box.pack_start(card, False, False, 0)
+            any_ = True
         for sid, lv in sorted(self.live.items()):
             if lv["status"] != "waiting":
                 continue
@@ -1483,13 +1504,14 @@ class Sessions(Gtk.Window):
                      f"under {todo.kind_of(item)}. Nothing was sent to the session.")
 
     def build_list(self):
-        self.store = Gtk.ListStore(str, bool, str, str, str, str, str, float, float, str, str)
+        self.store = Gtk.ListStore(str, bool, str, str, str, str, str, float, float, str, str,
+                                   GdkPixbuf.Pixbuf)
         self.filter = self.store.filter_new()
         self.filter.set_visible_func(self.visible)
         # Click a column header to sort by it; click again to reverse.
         self.sort = Gtk.TreeModelSort(model=self.filter)
         for c in (C_TITLE, C_DIR, C_STATUS):
-            self.sort.set_sort_func(c, _text_sort(c), None)
+            self.sort.set_sort_func(c, self.status_sort if c == C_STATUS else _text_sort(c), None)
         try:
             self.sort.set_sort_column_id(int(self.ui["col"]), Gtk.SortType(int(self.ui["order"])))
         except (KeyError, ValueError, TypeError):
@@ -1505,6 +1527,12 @@ class Sessions(Gtk.Window):
         self.view.connect("row-activated", self.on_double_click)
         self.view.connect("key-press-event", self.on_key)
         self.view.connect("button-press-event", self.on_list_click)
+
+        # which tool each session belongs to (shown when there is more than one)
+        self.icon_col = Gtk.TreeViewColumn("", Gtk.CellRendererPixbuf(xpad=6), pixbuf=C_ICON)
+        self.icon_col.sb_name = "Tool"
+        self.icon_col.set_visible(False)
+        self.view.append_column(self.icon_col)
 
         # (header, shown, markup?, sorted by, width, expand)
         for name, col_i, markup, sort_i, width, expand in (
@@ -1743,6 +1771,31 @@ class Sessions(Gtk.Window):
             return f'  <span foreground="{AMBER}"><b>{n} full</b></span>'
         return f'  <span alpha="55%">{n}</span>'
 
+    def status_rank(self, sid):
+        """Needs you, working, open, closed, and last the ones whose folder is missing."""
+        lv = self.live.get(sid)
+        if lv:
+            return {"waiting": 0, "busy": 1, "shell": 1}.get(lv["status"], 2)
+        s = self.by_id.get(sid) or {}
+        return 4 if s.get("cwd") and not self._folder_there(s["cwd"]) else 3
+
+    def _folder_there(self, path):
+        """Is the folder there? Asked of the disk at most every 30 s (sorting asks a lot)."""
+        t, seen = getattr(self, "_dirs", (0, {}))
+        if time.time() - t > 30:
+            t, seen = time.time(), {}
+            self._dirs = (t, seen)
+        if path not in seen:
+            seen[path] = os.path.isdir(path)
+        return seen[path]
+
+    def status_sort(self, model, a, b, _d):
+        x, y = self.status_rank(model[a][C_ID]), self.status_rank(model[b][C_ID])
+        if x != y:
+            return -1 if x < y else 1
+        m, n = model[a][C_MTIME], model[b][C_MTIME]   # within each: newest first
+        return (m < n) - (m > n)
+
     def status_markup(self, s, live):
         lv = live.get(s["id"])
         if lv and lv["status"] == "waiting":
@@ -1834,7 +1887,7 @@ class Sessions(Gtk.Window):
             self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
                                size_h(s["size"]), status_of(s, self.live), s["mtime"],
                                float(s["size"]), self.title_markup(s),
-                               self.status_markup(s, self.live)])
+                               self.status_markup(s, self.live), badge(agents.agent_of(s))])
         sel = self.view.get_selection()
         for row in self.sort:
             if row[C_ID] in keep:
@@ -2181,6 +2234,10 @@ class Sessions(Gtk.Window):
             f"{c['tokens'] / 1000:,.0f}k used (this model's size isn't known)")
         if s.get("cwd") and not os.path.isdir(s["cwd"]):
             self.d_pills.pack_start(self._pill("⚠ folder not found", "sb-warn"), False, False, 0)
+        if len(self.agents_here) > 1:
+            self.d_pills.pack_start(Gtk.Image.new_from_pixbuf(badge(agents.agent_of(s), 20)),
+                                    False, False, 0)
+            self.d_pills.reorder_child(self.d_pills.get_children()[-1], 0)
         self.d_pills.show_all()
         self.d_fields["Folder"].set_text(short_dir(s["cwd"]))
         self.d_fields["Last active"].set_text(
@@ -2291,6 +2348,7 @@ class Sessions(Gtk.Window):
                 and needs_summary(s)]
         if not todo:
             self.say("Every session already has an up-to-date summary.")
+            self.on_family_find()
             return
         mins = max(1, round(len(todo) * 12 / 60))
         if not self.confirm(f"Summarise and sort <b>{len(todo)}</b> sessions with your local "
@@ -2311,6 +2369,11 @@ class Sessions(Gtk.Window):
                     GLib.idle_add(self.say, f"  ✨ {done} of {len(todo)} done")
                     GLib.idle_add(self.refresh_groups)
             GLib.idle_add(self.say, f"✨ finished: {done} of {len(todo)} summarised and sorted")
+            try:
+                family.look(self.sessions)            # the family scan goes with it
+                GLib.idle_add(self.after_family)
+            except Exception as e:
+                GLib.idle_add(self.say, f"  ❌ family scan: {e}")
             GLib.idle_add(self.refresh_groups)
         threading.Thread(target=work, daemon=True).start()
 
@@ -2983,12 +3046,19 @@ class Sessions(Gtk.Window):
 
         def work():
             try:
-                found = family.suggest(self.sessions)
+                found = family.look(self.sessions)
             except Exception as e:
                 GLib.idle_add(self.say, f"  ❌ couldn't look: {e}")
                 return
             GLib.idle_add(lambda: (self.show_suggestions(found), False)[1])
         threading.Thread(target=work, daemon=True).start()
+
+    def after_family(self):
+        n = len(family.waiting(self.sessions))
+        if n:
+            self.say(f"🌳 {n} possible family links: see Needs you, or the menu.")
+        if self.view_key == "needs" and not self.typing_answer():
+            self.render_needs()
 
     def show_suggestions(self, found):
         if not found:
