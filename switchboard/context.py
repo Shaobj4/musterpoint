@@ -44,7 +44,9 @@ def read(path):
                 d = {}
             d = d if isinstance(d, dict) else {}
             if d.get("subtype") == "compact_boundary":     # older numbers no longer apply
-                n = (d.get("compactMetadata") or {}).get("postTokens")
+                meta = d.get("compactMetadata")
+                n = meta.get("postTokens") if isinstance(meta, dict) else None
+                n = n if isinstance(n, (int, float)) else None
                 if not n:
                     break
                 after = after or n                  # keep looking, only for the model's name
@@ -57,8 +59,8 @@ def read(path):
         msg = d.get("message") if isinstance(d, dict) and d.get("type") == "assistant" else None
         if not isinstance(msg, dict) or d.get("isSidechain"):
             continue
-        u = msg.get("usage") or {}
-        n = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+        u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+        n = sum(u.get(k) if isinstance(u.get(k), (int, float)) else 0 for k in ("input_tokens", "cache_read_input_tokens",
                                         "cache_creation_input_tokens", "output_tokens"))
         if n:
             out = {"tokens": after or n, "model": msg.get("model") or ""}

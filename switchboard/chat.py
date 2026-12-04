@@ -62,6 +62,7 @@ class Chat(Gtk.Box):
                 getattr(st, name)(False)
         st.set_auto_load_images(False)
         self.web = WebKit2.WebView(settings=st)
+        self.web.connect("mouse-target-changed", Reader.show_target)
         self.web.connect("decide-policy", lambda w, d, k: Reader.on_policy(self, w, d, k))
         self.web.connect("load-changed", lambda _w, e: e == WebKit2.LoadEvent.FINISHED
                          and (self.apply_steps(),
@@ -85,6 +86,7 @@ class Chat(Gtk.Box):
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
                                  top_margin=6, bottom_margin=6, accepts_tab=False)
         self.text.connect("key-press-event", self.on_key)
+        self.text.connect("preedit-changed", lambda _t, s: setattr(self, "composing", s))
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.set_size_request(-1, 64)
@@ -93,7 +95,7 @@ class Chat(Gtk.Box):
         frame.get_style_context().add_class("sb-reply")
         frame.add(sw)
         row.pack_start(frame, True, True, 0)
-        win._mic(row, self.text)
+        self.mic = win._mic(row, self.text)
         self.send_btn = win._btn("Send", "mail-send-symbolic", "Enter sends, Shift+Enter makes a "
                                  "new line", self.send, "suggested-action")
         self.send_btn.set_valign(Gtk.Align.CENTER)
@@ -161,8 +163,19 @@ class Chat(Gtk.Box):
 
     # ---- showing ---------------------------------------------------------------------
 
+    def stop_mic(self):
+        if getattr(self, "mic", None) is None or not hasattr(self.mic, "sb_cancel") or not self.s:
+            return
+        sid, drafts = self.s["id"], self.win.drafts
+
+        def keep(text):                               # into that chat's draft, as if typed there
+            old = drafts.get(("chat", sid), "")
+            drafts[("chat", sid)] = (old + " " + text).strip() if old else text
+        self.mic.sb_cancel(keep)
+
     def open(self, s):
         if self.s and self.s["id"] != s["id"]:
+            self.stop_mic()                           # your words belong to the chat you spoke in
             self.win.drafts[("chat", self.s["id"])] = self.get_text()
         if not self.s or self.s["id"] != s["id"]:
             self.text.get_buffer().set_text(self.win.drafts.pop(("chat", s["id"]), ""))
@@ -191,7 +204,7 @@ class Chat(Gtk.Box):
                 st = os.stat(path)
                 size, seen = st.st_size, (st.st_size, st.st_mtime_ns)
                 ent, pos = core.transcript_part(path, max(0, size - FIRST), known)
-                page = build_html(s, ent[-KEEP:], *cols)
+                page = build_html(s, ent[-KEEP:], *cols, earlier=size > FIRST or len(ent) > KEEP)
             except Exception as e:
                 seen = None
                 page, pos = "<body>Couldn't read this session: " + \
@@ -355,7 +368,8 @@ class Chat(Gtk.Box):
     # ---- replying ----------------------------------------------------------------------
 
     def on_key(self, _w, ev):
-        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not ev.state & Gdk.ModifierType.SHIFT_MASK:
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not ev.state & Gdk.ModifierType.SHIFT_MASK \
+                and not getattr(self, "composing", ""):       # a Chinese or Japanese word half typed
             self.send()
             return True
         return False

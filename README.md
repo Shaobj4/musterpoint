@@ -2,79 +2,77 @@
 
 <h1 align="center">Switchboard</h1>
 
-<p align="center"><b>A desktop switchboard for all your Claude Code sessions.</b><br>
-See which ones need you, what each was doing, and get back to any of them in one click.<br>
-Answer them in place, hand a full one over to a fresh session, and open any of them from your phone.<br>
-Summaries come from a local model on your own machine.</p>
+<p align="center"><b>One window for all your AI coding sessions.</b><br>
+Claude Code, Codex, OpenCode, Goose, Qwen Code, Crush and Aider, side by side.<br>
+See which ones need you, what each was doing, and get back to any of them in one click.</p>
 
-<p align="center"><i>Unofficial community tool. Not affiliated with or endorsed by Anthropic.</i></p>
+<p align="center"><i>Linux (GTK). Free and open source (MIT). Not made by, or connected with, Anthropic, OpenAI or any
+other company whose tools it works with.</i></p>
 
 ![Switchboard in 21 seconds](docs/demo.gif)
 
 **Install:** `curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash`
-([what it does](#install)) · **Try it with made-up sessions:** `tools/demo.sh`
-
-![Switchboard main window](docs/screenshots/main.png)
+([what it does](#install)) · **Try it first with made-up sessions:** `tools/demo.sh`
 
 ## Why
 
-If you run several Claude Code sessions at once, you lose track: which one is waiting
-for an answer, which one finished an hour ago, what that session from Tuesday was even
-about, and how to get back into it (`claude --resume`, find the ID, `cd` to the right
-folder, turn Remote Control back on…).
+If you run several AI coding sessions at once, you lose track: which one is waiting for an answer,
+which one finished an hour ago, what that session from Tuesday was even about, and how to get back
+into it (find the right folder, find its ID, remember each tool's resume command…).
 
-Switchboard is one window for all of it, plus a small background helper that taps you
-on the shoulder when a session needs you.
+Switchboard is one window for all of it, plus a small background helper that taps you on the
+shoulder when a session needs you. It only reads each tool's own files: it never changes them.
 
-## Features
+## Which tools, and what works with each
 
-- **Every session in one list** (very short ones are hidden until you ask): title, status (working / needs you / open / on your
-  phone), folder, last active, size. Sort by any column, search, group, favourite,
-  rename, archive.
-- **Needs-you alerts**: a desktop notification the moment a session asks you something,
-  or finishes a long job while you're in another window, with a **Show** button that
-  brings its window forward.
-- **Needs you page**: sessions asking you something now and, with a local model, every unanswered
-  question from every session, plus your to-do file.
-  Answer in place, take the default, or press "I did it" and the session looks for proof.
-- **Context meter** and **Hand over and continue**: see how full a session is; one click
-  has it write everything down and opens part 2 with the same settings. If it is busy,
-  Switchboard waits and asks when it is free.
-- **Next message** suggestions you edit and send, and **one message to many** sessions.
-- **Voice input** (optional): offline speech-to-text with whisper.cpp.
-- **Pick up the next step** a session's last message names, after you say yes. Commands other
-  than `claude` are only typed into a terminal for you, never run.
-- **Codex, OpenCode, Goose, Qwen Code, Crush and Aider too**: their chats in the same list,
-  search and reader.
-- **Chat view**: follow and answer an open session inside the window, see what it is doing now,
-  and preview the files it made.
-- **Family tree**: see which sessions continue older ones.
-- **Phone page** (off by default): see your sessions and open them from your phone, over your
-  own Tailscale network, with a passcode. It can't type into or delete anything.
+| | Claude Code | Codex, OpenCode, Goose, Qwen Code, Crush, Aider |
+|---|:-:|:-:|
+| Listed, searched, read, summarised, grouped, favourited | ✅ | ✅ |
+| Open again in the right folder, or start a new one | ✅ | ✅ (Aider: only its newest chat) |
+| Live chat view | ✅ follow and reply | ✅ follow |
+| Alerts when it needs you or has finished | ✅ | – |
+| Answer in place, send a message, hand over to a fresh session | ✅ | – |
+| Phone page and Remote Control | ✅ | – |
+| Bin, archive, move to another folder, fork | ✅ | – |
+
+The tools Switchboard can't type into yet are read from their own files, so nothing is sent to them.
+
+## What it does
+
+**See everything**
+- **Every session in one list**, from every tool, with a badge for each: status (working, needs you,
+  open, on your phone), folder, last active, size and model. Sort, search, group, favourite, rename,
+  archive. Very short sessions are hidden until you ask.
+- **Search inside every conversation**, with the matching line highlighted.
+- **Read** any conversation as a chat without opening it, with tool steps folded away; export it as
+  Markdown. **Chat view**: follow an open session live, see what it is doing right now, and preview the
+  files it made.
+- **Summaries by a local model** on your own computer (optional): what each session is about, what got
+  done, what is left, what is waiting on you. **Today**: a short daily digest.
+- **Usage**: tokens per day and per session, counted from your own files. **Context meter**: how full
+  a Claude session is.
+
+**Act on it** (Claude Code sessions)
+- **Needs you**: every question your sessions are waiting on, in one place. Answer, or press "I did it"
+  and the session checks for proof (a fresh session can give a second opinion).
+- **Hand over and continue**: a full session writes everything down, and part 2 opens with the same
+  settings. If it is busy, Switchboard waits until it is free.
+- **Pick up the next step** a session's last message names, after you say yes. Any command other than
+  `claude` is typed into a terminal for you, never run.
+- **Next message** suggestions, **one message to many** sessions, and **voice input** (offline, with
+  whisper.cpp).
+- **Phone page** (off until you switch it on): see your sessions and open them from your phone, over
+  your own Tailscale network, with a passcode.
 - **Safe to retire?**: files, git state and open questions of an old session at a glance.
-- **Summaries by your local model**: what each session is about, what got done, what's
-  still to do, what's waiting on you, plus a topic group. Kept fresh automatically.
-- **Today**: a daily digest across all sessions, written each morning.
-- **Search inside every conversation** (SQLite full-text search), matching line
-  highlighted.
-- **Reader**: read any conversation as a chat without opening the session, with tool
-  steps folded away. Export to Markdown.
-- **Start a new session** with a short wizard (Ctrl+N): pick a recent folder or a new
-  one, the model, effort, permission mode (including *plan first*), Remote Control,
-  ultracode, a first message, extra folders, a git worktree, Claude in Chrome, an
-  agent and extra instructions. It shows the exact command, remembers your last
-  choices and saves presets.
-- **One-click resume** in the right folder, in its own window, with **Remote Control**
-  on so it appears in the Claude mobile app. **Phone on/off** for sessions already
-  running.
-- **Fork** a session to try another direction; the original stays untouched.
-- **Move a session to another folder**, a **Bin** with 30-day restore, and **Pause &
-  reboot**: close everything cleanly, reboot, and reopen it all after you log in.
-- **Usage**: tokens written and read per day and per session, counted from your own
-  session files.
-- **51 themes**, some like paper, from the most popular editor themes (GitHub, One Dark, Dracula,
-  Catppuccin, Tokyo Night, Nord, Gruvbox, Solarized, Monokai, Rosé Pine, Everforest,
-  Kanagawa, Night Owl, Ayu, Synthwave '84, High Contrast…), or follow your desktop.
+- **Bin** with 30-day restore, **archive** to another drive, **move** to another folder, **fork**, and
+  **pause and reboot** (close everything cleanly and reopen it after you log in).
+
+**Start new ones**
+- A short wizard (Ctrl+N) for any installed tool: folder, model, effort, permission mode (including
+  *plan first*), Remote Control, a first message and more. It shows the exact command.
+
+**Make it yours**
+- 51 themes, some like paper, three layouts, three sizes of text.
 
 | Needs you | Today |
 |---|---|
@@ -90,7 +88,9 @@ on the shoulder when a session needs you.
 |---|---|
 | ![New session, step 1](docs/screenshots/new-session-where.png) | ![New session, step 2](docs/screenshots/new-session-how.png) |
 
-![Reader](docs/screenshots/reader.png)
+| Hand over: waits until the session is free | Reader |
+|---|---|
+| ![Handover](docs/screenshots/handover.png) | ![Reader](docs/screenshots/reader.png) |
 
 ![Themes](docs/screenshots/themes.png)
 
@@ -100,7 +100,8 @@ on the shoulder when a session needs you.
   should work but are untested. On Wayland it can't bring other windows to the front, or tell
   which one you are looking at (so "has finished" alerts also come for that one).
 - Python 3.10+, GTK 3, WebKit2GTK 4.1, `tmux`, `wmctrl`, `xprop`, `notify-send`
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude` on your PATH)
+- At least one of the tools it works with: [Claude Code](https://docs.anthropic.com/en/docs/claude-code),
+  Codex, OpenCode, Goose, Qwen Code, Crush or Aider. It finds the chats of every one you use.
 - Optional: a local model server for summaries, the Needs-you list and the digest
   (see below). Everything else works without one.
 
@@ -177,7 +178,7 @@ Switchboard:
 
 ## Keyboard
 
-Appearance (☰ menu): theme, layout density (compact, comfortable, spacious) and size
+Appearance (☰ menu): theme, layout density (compact, comfortable, detailed) and size
 (70–150%; Ctrl+= / Ctrl+− / Ctrl+0). Right-click a column heading to show or hide columns.
 
 Ctrl+N new session · Enter open/show · Space read · F2 rename · Ctrl+D favourite · Delete → Bin ·
@@ -185,10 +186,11 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 ## How it works
 
-- Claude Code keeps each conversation in `~/.claude/projects/<folder>/<id>.jsonl` and
-  each running session's status in `~/.claude/sessions/<pid>.json`. Switchboard
-  **reads** these files. The only changes it makes are the ones you ask for: moving a
-  session to its Bin or to another folder.
+- Each tool keeps its chats in its own files: Claude Code in `~/.claude/projects/`, Codex in
+  `~/.codex/sessions/`, OpenCode, Goose and Crush in small databases, Qwen Code in `~/.qwen/`, Aider
+  in each project folder. Switchboard **reads** them, and keeps private copies of the other tools'
+  chats so that one list, search and reader work for all. It changes Claude Code's files only when you
+  ask: moving a session to its Bin, its archive or another folder.
 - Its own data (your names, favourites, summaries, search index, digests) lives in
   `~/.local/state/switchboard/`, and its Bin in `~/.local/share/switchboard/bin/`.
 - Sessions opened from Switchboard run inside `tmux`, in a normal-looking terminal
@@ -216,8 +218,9 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 ## Limitations
 
-- Switchboard depends on Claude Code's internal files, which aren't a public API and may
-  change. If an update breaks something, please open an issue.
+- Switchboard reads each tool's own files, which aren't a public interface and may change. If an
+  update of a tool breaks something, please open an issue.
+- Typing into sessions (answers, messages, handovers, phone) works only with Claude Code so far.
 - A check of "I did it", even with a second opinion, is useful evidence, not proof.
 - Hiding secrets works on recognisable shapes; an ordinary password can be missed.
 - Sending messages, answers and handovers needs sessions opened by Switchboard (in tmux).

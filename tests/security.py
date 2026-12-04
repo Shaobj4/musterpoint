@@ -10,12 +10,14 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, GLib, WebKit2
 from switchboard import pickup as p, core, handover as h, phone, claims
+core.OPENING = 0  # these tests open the same session many times
 
 W = H + "/work"
 os.makedirs(W)
 HO = W + "/HANDOVER.md"
 open(HO, "w").write("x")
-s = dict(core.all_sessions()[0], cwd=W, title="--dangerously-skip-permissions")
+s = dict([x for x in core.all_sessions() if x["id"] not in core.live_sessions()][0], cwd=W,
+         title="--dangerously-skip-permissions")             # a closed one: an open one isn't opened again
 S = lambda t: p.steps(s, "```bash\n" + t + "\n```")
 # 1 no way of writing it turns off permission checks, or slips in another option
 for bad in (

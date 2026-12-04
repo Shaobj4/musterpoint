@@ -39,6 +39,11 @@ def button(widget, say):
             return
         b.set_label("🎤")
         b.set_sensitive(True)
+        keep, st["keep"] = st.get("keep"), None
+        if ok and keep:
+            keep(text)
+            say("🎤 your words went to the chat you spoke in")
+            return
         if ok:
             add_text(widget, text)
             widget.grab_focus()
@@ -77,6 +82,16 @@ def button(widget, say):
             st["rec"].cancel()                  # closing the window stops the microphone
             st["rec"] = None
     b.sb_active = lambda: bool(st["rec"] or st["busy"])
+
+    def stop_now(keep=None):
+        """You moved to another chat. Stop listening; words still being written down go to
+        keep(text), the chat you spoke in, not into the box in front of you now."""
+        if st["rec"]:
+            st["rec"].cancel()
+            st["rec"] = None
+            b.set_label("🎤")
+        st["keep"] = keep if st["busy"] else None
+    b.sb_cancel = stop_now
     b.connect("clicked", click)
     b.connect("destroy", gone)
     return b

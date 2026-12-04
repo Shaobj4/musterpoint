@@ -65,7 +65,8 @@ class Recording:
         os.close(fd)
         try:
             self.proc = subprocess.Popen(_guarded(_recorder(self.path)), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True)     # so the recorder itself can be stopped
         except OSError:
             self._delete()
             raise
@@ -79,7 +80,10 @@ class Recording:
             try:
                 self.proc.wait(5)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)  # the recorder too, not only its guard
+                except OSError:
+                    self.proc.kill()
                 self.proc.wait()
 
     def _delete(self):

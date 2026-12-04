@@ -315,7 +315,7 @@ def home_of(meta, folder, homes):
     A session moved by this tool has no matching path inside it until it is next
     used, so the move is recorded in homes.json."""
     h = homes.get(meta["id"])
-    if h and folder_key(h) == folder:
+    if isinstance(h, str) and h and folder_key(h) == folder:      # a damaged entry is ignored
         return h
     for c in [meta["cwd"]] + meta.get("cwds", []):
         if c and folder_key(c) == folder:
@@ -407,7 +407,8 @@ def all_sessions():
             except OSError:
                 continue
             c = cache.get(p)
-            if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime:
+            c = c if isinstance(c, dict) and isinstance(c.get("meta"), dict) else None
+            if c and c.get("size") == st.st_size and c.get("mtime") == st.st_mtime:
                 meta = c["meta"]
             else:
                 try:
@@ -428,13 +429,16 @@ def all_sessions():
         try:
             st = os.stat(p)
             c = cache.get(p)
-            meta = c["meta"] if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime \
+            c = c if isinstance(c, dict) and isinstance(c.get("meta"), dict) else None
+            meta = c["meta"] if c and c.get("size") == st.st_size and c["mtime"] == st.st_mtime \
                 else read_meta(p)
         except Exception:
             continue
         fresh[p] = {"size": st.st_size, "mtime": st.st_mtime, "meta": meta}
         out.append(dict(meta, path=p, size=st.st_size, mtime=st.st_mtime, title=title_of(meta),
                         in_archive=False, agent=agent, real=real))
+        if meta.get("cwd"):                          # Aider keeps its chats in project folders:
+            agents.FOLDERS.add(meta["cwd"])          # look in every folder any tool has worked in
     try:                                             # only a shortcut: a full disk must not
         os.makedirs(STATE, exist_ok=True)            # stop the list
         atomic_write(INDEX, json.dumps(fresh))
@@ -543,6 +547,16 @@ def this_boot(v):
 
 
 def snapshot(live=None, sessions=None):
+    """Remember which sessions are open (one writer at a time)."""
+    os.makedirs(STATE, exist_ok=True)
+    with open(OPEN_SET + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        # who is open now, not when someone last looked: an older look saved late would
+        # take sessions off the list of what to reopen
+        return _snapshot(live_sessions(), sessions)
+
+
+def _snapshot(live=None, sessions=None):
     """Remember which sessions are open. Only ever written while some are open,
     so the first look after a reboot cannot wipe the list it is meant to restore."""
     live = live_sessions() if live is None else live
@@ -750,6 +764,9 @@ def run_in_terminal(title, cwd, argv):
     return True, "opened"
 
 
+OPENING = 30                     # seconds a session counts as "being opened" by someone else
+
+
 def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
     """Reopen one conversation in its own folder with Remote Control on.
 
@@ -761,6 +778,22 @@ def open_session(s, use_tmux=None, tab_tmux=True, fork=False, message=""):
     Returns (ok, message)."""
     if not SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id"
+    if not fork:
+        if s["id"] in live_sessions():
+            return False, "it is open already"
+        mark = os.path.join(STATE, f"opening-{s['id']}")
+        try:                                         # one opener at a time, whichever window or phone
+            os.makedirs(STATE, exist_ok=True)
+            if time.time() - os.path.getmtime(mark) < OPENING:
+                return False, "it is being opened already: it appears in a few seconds"
+        except OSError:
+            pass
+        try:
+            fd = os.open(mark, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            os.close(fd)
+            os.utime(mark)
+        except OSError:
+            pass
     if s.get("agent", "claude") == "claude" and no_claude():
         return False, no_claude()
     if s.get("agent", "claude") != "claude":
@@ -950,6 +983,13 @@ def load_presets():
 
 
 def save_preset(name, o):
+    os.makedirs(STATE, exist_ok=True)
+    with open(PRESETS + ".lock", "w") as lk:         # two windows: one after the other
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        _save_preset(name, o)
+
+
+def _save_preset(name, o):
     p = load_presets()
     p[name] = dict(o)
     for v in p.values():                             # first messages can hold private things
@@ -1204,8 +1244,28 @@ def rehome(s, new_cwd, live=None):
         return False, f"no such folder: {new_cwd}"
     old_dir = os.path.dirname(s["path"])
     new_dir = os.path.join(PROJECTS, folder_key(new_cwd))
-    if old_dir == new_dir:
-        return False, "already there"
+    def remember(where):
+        """Record (or, with None, forget) where it belongs; returns what was there."""
+        os.makedirs(STATE, exist_ok=True)
+        with open(HOMES + ".lock", "w") as lk:       # two windows: one after the other
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            homes = load_homes()
+            was = homes.get(s["id"])
+            if where is None:
+                homes.pop(s["id"], None)
+            else:
+                homes[s["id"]] = where
+            atomic_write(HOMES, json.dumps(homes, indent=1), safe=True)
+            return was
+    if old_dir == new_dir:                           # /a-b and /a/b share Claude's folder name
+        if (s.get("cwd") or "") == new_cwd:
+            return False, "already there"
+        remember(new_cwd)
+        return True, f"now belongs to {short_dir(new_cwd)}"
+    try:                                             # first: a crash after the move still finds it
+        before = remember(new_cwd)
+    except OSError as e:
+        return False, f"couldn't move it ({_reason(e)}); nothing moved"
     moves = [(s["path"], os.path.join(new_dir, os.path.basename(s["path"])))]
     side = s["path"][:-len(".jsonl")]
     if os.path.isdir(side):
@@ -1220,12 +1280,6 @@ def rehome(s, new_cwd, live=None):
             _place(src, dst, lambda s=src, d=dst: done.append((s, d)))   # across drives: noted first
             if len(done) == before:
                 done.append((src, dst))
-        os.makedirs(STATE, exist_ok=True)
-        with open(HOMES + ".lock", "w") as lk:       # two windows: one after the other
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            homes = load_homes()
-            homes[s["id"]] = new_cwd
-            atomic_write(HOMES, json.dumps(homes, indent=1), safe=True)
     except OSError as e:
         stuck = []
         for src, dst in reversed(done):              # put everything back where it was
@@ -1239,6 +1293,8 @@ def rehome(s, new_cwd, live=None):
                 _place(dst, src, lambda: None)
             except OSError:
                 stuck.append(dst)
+        if not stuck:                                 # all back where it was: so is its home
+            remember(before)
         return False, f"couldn't move it ({_reason(e)}); " + (
             "everything was put back" if not stuck else "still in the new place: " + stuck[0])
     return True, f"now belongs to {short_dir(new_cwd)}"
@@ -1317,6 +1373,22 @@ def _reason(e):
     return e.strerror or str(e)[:120]
 
 
+def _stamp(path):
+    """Size and time of every file under path: any change shows."""
+    if not os.path.isdir(path) or os.path.islink(path):
+        st = os.lstat(path)
+        return [(st.st_size, st.st_mtime_ns)]
+    out = []
+    for d, _s, fs in os.walk(path):
+        for f in sorted(fs):
+            try:
+                st = os.lstat(os.path.join(d, f))
+                out.append((os.path.relpath(os.path.join(d, f), path), st.st_size, st.st_mtime_ns))
+            except OSError:
+                out.append((f, None))
+    return sorted(out)
+
+
 def _place(src, target, placing):
     """Move src to target so that at every moment a complete copy exists in one of the
     two places. Across drives: copy beside the target, swap it in, then remove src.
@@ -1332,12 +1404,15 @@ def _place(src, target, placing):
             raise
     part = target + PART
     _drop(part)                                      # a half copy from an earlier failure
+    before = _stamp(src)
     try:
         if os.path.isdir(src) and not os.path.islink(src):
             shutil.copytree(src, part, symlinks=True)
         else:
             shutil.copy2(src, part, follow_symlinks=False)
         _sync_tree(part)                             # on the drive, not only in memory
+        if _stamp(src) != before:                    # written to while it was copied (reopened?)
+            raise OSError(errno.EBUSY, "it changed while it was being copied; nothing was removed")
         placing()
         os.rename(part, target)
         _sync(os.path.dirname(target))
@@ -1673,7 +1748,7 @@ def short_dir(p):
 
 
 def size_h(n):
-    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{n // 1024} KB"
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024) if n else 0} KB"
 
 
 def status_of(s, live):
@@ -2026,18 +2101,12 @@ def set_own_device(device):
     """Change where our own model server runs, and remember it in config.json."""
     global OWN_DEVICE
     from .config import CONFIG_FILE
-    try:
-        with open(CONFIG_FILE) as fh:
-            cfg = json.load(fh)
-        if not isinstance(cfg, dict):
-            raise ValueError("it isn't a list of settings")
-    except FileNotFoundError:
-        cfg = {}
-    except (OSError, ValueError) as e:               # never write over what can't be read
-        return f"your settings file can't be read, so nothing was changed: {e}"
-    OWN_DEVICE = "cpu" if device == "cpu" else "gpu"
-    cfg["own_server_device"] = OWN_DEVICE
-    atomic_write(os.path.realpath(CONFIG_FILE), json.dumps(cfg, indent=2))
+    from . import config
+    want = "cpu" if device == "cpu" else "gpu"
+    bad = config.put("own_server_device", want)      # never writes over what it can't read
+    if bad:
+        return f"your settings file can't be read, so nothing was changed: {bad}"
+    OWN_DEVICE = want
     return ""
 
 
@@ -2339,7 +2408,7 @@ def entries(lines, known=None):
             for x in c:
                 if not isinstance(x, dict):
                     continue
-                if x.get("type") == "text" and str(x.get("text") or "").strip():
+                if x.get("type") == "text" and isinstance(x.get("text"), str) and x["text"].strip():
                     out.append({"role": "claude", "text": x["text"], "ts": ts})
                 elif x.get("type") == "tool_use":
                     t = {"role": "tool", "tool": x.get("name", "tool"), "ts": ts,
@@ -2357,6 +2426,8 @@ def entries(lines, known=None):
 def export_markdown(s, dest):
     """Save the conversation as Markdown (your messages, Claude's replies, one line
     per tool step). Returns the path written."""
+    from .agents import NAMES, agent_of
+    who = NAMES[agent_of(s)]
     ent = transcript(s["path"])
     lines = [f"# {s['title']}", "",
              f"- Folder: `{s.get('cwd', '')}`", f"- Session: `{s['id']}`",
@@ -2366,11 +2437,10 @@ def export_markdown(s, dest):
         if e["role"] == "user":
             lines += ["## You", "", e["text"], ""]
         elif e["role"] == "claude":
-            lines += ["## Claude", "", e["text"], ""]
+            lines += [f"## {who}", "", e["text"], ""]
         else:
             lines += [f"> 🔧 {e['text']}", ""]
-    with open(dest, "w") as fh:
-        fh.write("\n".join(lines))
+    atomic_write(dest, "\n".join(lines))            # a failed save never empties an older file
     return dest
 
 

@@ -8,6 +8,7 @@ sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
 import switchboard.gui as g
 from switchboard import claims, core, handover, newsession, pickup, search
+core.OPENING = 0  # these tests open the same session many times
 from gi.repository import Gtk
 
 live = {}

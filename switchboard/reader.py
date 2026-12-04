@@ -90,10 +90,10 @@ def render(entries, who_name="Claude"):
              f'<details class="steps"><summary>🔧 <b>{len(p)}</b> step{"s" if len(p) != 1 else ""}'
              f'</summary>{"".join(p)}</details>' for p in parts]
     # Only web and mail links survive (no javascript:, file:, data: ...).
-    return [re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', p) for p in parts]
+    return [re.sub(r'(<a\b[^>]*?)href="(?!https?://|mailto:)[^"]*"', r'\1href="#"', p) for p in parts]
 
 
-def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7", body=""):
+def build_html(s, entries, bg="#2b2b2f", fg="#e8e8ea", accent="#a371f7", body="", earlier=False):
     from .agents import NAMES, agent_of
     parts = render(entries, NAMES[agent_of(s)])
     title = html.escape(s["title"])
@@ -135,6 +135,7 @@ a {{ color: {accent}; }}
 <h1 class="t">{title}</h1>
 <div class="meta">{html.escape(short_dir(s.get('cwd','')))} · last active {html.escape(ago(s['mtime']))} ·
 {len(entries)} steps · {html.escape(size_h(s['size']))}</div>
+{'<div class="cut">Only the newest part is shown here. Press Read to see all of it.</div>' if earlier else ''}
 <div id="log">{''.join(parts)}</div>
 </body></html>"""
 
@@ -176,6 +177,7 @@ class Reader(Gtk.Window):
         st.set_enable_html5_database(False)
         st.set_enable_html5_local_storage(False)
         self.web = WebKit2.WebView(settings=st)
+        self.web.connect("mouse-target-changed", Reader.show_target)
         self.web.connect("decide-policy", self.on_policy)
         self.fc = self.web.get_find_controller()
         self._find_first = find
@@ -214,6 +216,11 @@ class Reader(Gtk.Window):
             self._loaded_once = True
 
     _loaded_once = False
+
+    @staticmethod
+    def show_target(web, hit, _mods):
+        """Where a link really goes, whatever its words say."""
+        web.set_tooltip_text(hit.get_link_uri() if hit.context_is_link() else None)
 
     def on_policy(self, web, decision, kind):
         """Never navigate inside the reader. Clicked links open in your browser."""

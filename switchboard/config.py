@@ -41,7 +41,7 @@ DEFAULTS = {
     # uses normal memory only, so other programs keep the graphics card).
     "own_server_device": "gpu",
     # Terminal to open sessions in: auto, gnome-terminal, konsole, xfce4-terminal,
-    # kitty, alacritty, wezterm, tilix, mate-terminal, x-terminal-emulator.
+    # kitty, alacritty, wezterm, ghostty, foot, kgx, ptyxis, tilix, mate-terminal, x-terminal-emulator.
     "terminal": "auto",
     # Where "Archive and move files" puts sessions (blank = ~/.local/share/switchboard/archive).
     # Can be another drive; archived sessions show in Switchboard while it's reachable.
@@ -71,6 +71,20 @@ PROBLEM = []                    # what is wrong with the settings file, in words
 
 def put(key, value):
     """Save one setting, leaving the rest as they are. Returns a problem or ""."""
+    return put_many({key: value})
+
+
+def put_many(new):
+    """Save some settings, leaving the rest as they are. One window at a time, so two can't
+    undo each other's changes. Returns a problem or ""."""
+    import fcntl
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(os.path.join(CONFIG_DIR, ".config.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        return _put_many(new)
+
+
+def _put_many(new):
     import tempfile
     try:
         with open(CONFIG_FILE) as fh:
@@ -81,15 +95,17 @@ def put(key, value):
         cfg = dict(DEFAULTS)
     except (OSError, ValueError) as e:
         return f"the settings file can't be read: {e}"
-    if cfg.get(key) == value:
+    if all(cfg.get(k) == v for k, v in new.items()):
         return ""
-    cfg[key] = value
+    cfg.update(new)
+    mode = os.stat(CONFIG_FILE).st_mode & 0o777 if os.path.exists(CONFIG_FILE) else 0o600
     real = os.path.realpath(CONFIG_FILE)
     try:
         os.makedirs(os.path.dirname(real), exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".sb-", dir=os.path.dirname(real))
         with os.fdopen(fd, "w") as fh:
             json.dump(cfg, fh, indent=2)
+        os.chmod(tmp, mode)
         os.replace(tmp, real)
     except OSError as e:
         return str(e)

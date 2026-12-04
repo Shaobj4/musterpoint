@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build a fake home folder full of made-up Claude Code sessions, for screenshots
+"""Build a fake home folder full of made-up AI coding sessions (Claude Code, plus a few from
+Codex, Qwen Code and Aider), for screenshots
 and for trying Switchboard without touching real data.
 
     python3 tools/make-demo.py demo-home
@@ -111,6 +112,69 @@ def folder_key(path):
     return "".join(c if c.isalnum() else "-" for c in path)
 
 
+def other_tools(home, state):
+    """A few chats from other tools, written the way each tool writes them, with summaries."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import re
+    space = re.search(r'^SPACE = uuid\.UUID\("([0-9a-f-]+)"\)', open(os.path.join(
+        sys.path[0], "switchboard", "agents.py")).read(), re.M)[1]
+    ours = lambda agent, real: str(uuid.uuid5(uuid.UUID(space), f"{agent}:{real}"))
+
+    def summary(sid, about, done, group, t):
+        json.dump({"id": sid, "size": 0, "mtime": t, "made_at": t + 60, "model": "local model", "seconds": 6.1,
+                   "summary": {"about": about, "done": done, "outstanding": [], "waiting_on_you": [],
+                               "status": "finished", "group": group}},
+                  open(os.path.join(state, "summaries", sid + ".json"), "w"), indent=1)
+    iso = lambda h: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - h * 3600))
+    # Codex: one file per chat, and a list of names
+    cid = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+    d = os.path.join(home, ".codex", "sessions", time.strftime("%Y/%m/%d", time.gmtime(NOW)))
+    os.makedirs(d, exist_ok=True)
+    cwd = os.path.join(home, "code", "weather-api")
+    os.makedirs(cwd, exist_ok=True)
+    rows = [{"type": "session_meta", "timestamp": iso(2), "payload": {"id": cid, "cwd": cwd, "timestamp": iso(2)}},
+            {"type": "turn_context", "timestamp": iso(2), "payload": {"model": "gpt-5.6-codex"}}]
+    for role, text in (("user", "Add caching to the weather API so we stop hitting the rate limit."),
+                       ("assistant", "Done: responses are cached for 10 minutes per city, and a test checks "
+                                     "that a second call within that time makes no request."),
+                       ("user", "Can the cache survive a restart?"),
+                       ("assistant", "Yes. It now lives in a small SQLite file next to the app.")):
+        rows.append({"type": "response_item", "timestamp": iso(1.8), "payload": {
+            "type": "message", "role": role,
+            "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}]}})
+    p = os.path.join(d, f"rollout-{cid}.jsonl")
+    open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+    os.utime(p, (NOW - 1.8 * 3600,) * 2)
+    open(os.path.join(home, ".codex", "session_index.jsonl"), "w").write(
+        json.dumps({"id": cid, "thread_name": "Cache the weather API"}) + "\n")
+    summary(ours("codex", cid), "Caching the weather API's answers so it stays under the rate limit.",
+            ["Cached answers for 10 minutes", "Kept the cache across restarts"], "Coding", NOW - 1.8 * 3600)
+    # Qwen Code: one file per chat, in its project's folder
+    qid = "5d6e7f80-91a2-4b3c-8d4e-5f6a7b8c9d0e"
+    d = os.path.join(home, ".qwen", "projects", "-code-flashcards", "chats")
+    os.makedirs(d, exist_ok=True)
+    cwd = os.path.join(home, "code", "flashcards")
+    rows = [{"type": "user", "cwd": cwd, "timestamp": iso(30), "message": {"parts": [
+                {"text": "Add a dark mode to the flashcards app."}]}},
+            {"type": "assistant", "cwd": cwd, "timestamp": iso(30), "model": "qwen4-coder", "message": {"parts": [
+                {"text": "Added a dark mode that follows the phone's setting, with a switch in Settings."}]}}]
+    p = os.path.join(d, qid + ".jsonl")
+    open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+    os.utime(p, (NOW - 30 * 3600,) * 2)
+    summary(ours("qwen", qid), "A dark mode for the flashcards app.", ["Added a dark mode that follows the phone"],
+            "Learning", NOW - 30 * 3600)
+    # Aider: one history file in the project
+    p = os.path.join(home, "projects", "garden-pi", ".aider.chat.history.md")
+    open(p, "w").write(f"\n# aider chat started at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(NOW - 50 * 3600))}\n\n"
+                       "#### Make the watering script log each run to a file.\n\n"
+                       "Each run now adds one line to `watering.log`: the time, the forecast and how long "
+                       "the valve was open.\n")
+    os.utime(p, (NOW - 50 * 3600,) * 2)
+    start = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(NOW - 50 * 3600))
+    summary(ours("aider", f"{p}#{start}#0"), "Logging each watering run.", ["Each run adds a line to watering.log"],
+            "Coding", NOW - 50 * 3600)
+
+
 def main():
     if "--stop" in sys.argv:
         subprocess.run(["pkill", "-f", "^claude 3600$"])
@@ -199,6 +263,8 @@ def main():
     json.dump({"w": 1500, "h": 900, "view": "all", "col": 7, "order": 1, "hpane": 0,
                "sidew": 430, "logh": 110},
               open(os.path.join(state, "ui.json"), "w"))
+    if not os.environ.get("SB_TESTS"):            # the tests count the Claude sessions only
+        other_tools(home, state)
     print(f"Demo home ready: {home}")
 
 

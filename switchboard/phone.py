@@ -58,6 +58,8 @@ def set_passcode(code):
     """Returns a problem, or "" when saved. Saving signs every phone out."""
     if len(code) < 8:
         return "use at least 8 characters"
+    if len(code) > 200:
+        return "use at most 200 characters"
     salt = secrets.token_bytes(16)
     _save(dict(settings(), salt=salt.hex(), hash=_hash(code, salt)))
     return ""

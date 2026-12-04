@@ -310,9 +310,11 @@ class NewSessionDialog(Gtk.Dialog):
 
     def on_tool(self):
         t = self.tool.get_active_id()
-        self.tool_note.set_text("" if t == "claude" else "Uses its own settings. Only the folder, "
-                                "a model typed under “other”" + (
-                                    " and the first message" if t == "codex" else "") + " are passed on.")
+        passed = ["the folder"] + (["a model typed under “other”"] if t in ("codex", "opencode", "qwen", "aider")
+                                   else []) + (["the first message"] if t in ("codex", "qwen") else [])
+        self.tool_note.set_text("" if t == "claude" else "Uses its own settings. Only "
+                                + " and ".join([", ".join(passed[:-1]), passed[-1]] if len(passed) > 1 else passed)
+                                + (" is" if len(passed) == 1 else " are") + " passed on.")
         self.validate()
 
     def _text(self, tv):
@@ -466,7 +468,7 @@ class NewSessionDialog(Gtk.Dialog):
         lines.append("• First message: " + (o["message"][:120] + ("…" if len(o["message"]) > 120 else "")
                                             if o["message"] else "(none: start blank)"))
         if o["tool"] != "claude":                     # say only what will really be passed on
-            lines = [l for l in lines if l.startswith(("• Tool", "• Folder", "• First"))]
+            lines = [l for l in lines if l.startswith(("• Tool", "• Folder", "• First", "• Model"))]
         self.summary.set_text("\n".join(lines))
         argv, problem = build_command(o)
         self.cmd.set_text(shlex.join(argv) if argv else f"(not ready: {problem})")
@@ -516,5 +518,9 @@ class NewSessionDialog(Gtk.Dialog):
             if not ok:
                 return
         save_preset("_last", o)
-        self.result = start_session(o)
+        ok, msg = start_session(o)
+        if not ok:                                    # stay open: nothing you wrote is lost
+            self.problem.set_markup(f"<small>Didn't start: {GLib.markup_escape_text(msg)}</small>")
+            return
+        self.result = (ok, msg)
         self.response(Gtk.ResponseType.OK)

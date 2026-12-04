@@ -131,8 +131,9 @@ class Watcher:
             try:
                 self.sessions = all_sessions()
                 self.by_id = {s["id"]: s for s in self.sessions}
+                self.read_ok = True                   # an empty list is real only if reading worked
             except Exception:
-                pass
+                self.read_ok = False
             self.sessions_at = time.time()
 
     def want_summary(self, sid):
@@ -259,7 +260,7 @@ class Watcher:
                 if n % 30 == 0:                     # every 60 s: keep search fresh
                     try:
                         from . import search
-                        if self.sessions:
+                        if getattr(self, "read_ok", False):
                             search.update(self.sessions)
                     except Exception as e:           # alerts and the digest go on
                         print(time.strftime("%H:%M:%S"), "search index failed:", e, flush=True)

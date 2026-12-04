@@ -95,6 +95,7 @@ before = src()
 claude0 = print_of(H + "/.claude")
 sys.path.insert(0, os.environ["SB_CODE"])
 from switchboard import core, agents as a, search, handover as h, claims, retire
+core.OPENING = 0  # these tests open the same session many times
 
 assert a.CODEX.startswith(H) and a.OPENCODE_DB == DB
 ss = core.all_sessions()
@@ -183,7 +184,8 @@ q = subprocess.Popen(
 time.sleep(1)
 l = core.live_sessions()
 assert o["id"] in l and l[o["id"]]["kind"] == "agent", l.keys()
-assert core.snapshot({o["id"]: l[o["id"]]}) is None, "never in the reopen list"
+rec = core.snapshot({o["id"]: l[o["id"]]})
+assert rec is None or o["id"] not in [x["id"] for x in rec["sessions"]], "never in the reopen list"
 assert not core.set_remote(o["id"], True)[0]
 q.kill()
 p2.kill()

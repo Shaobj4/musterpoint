@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.1
+
+Reviewed by four AI models from different companies (Kimi, GPT and Gemini through OpenCode, and
+Codex), each sealed off with a read-only copy.
+
+- **The guide and pictures** now show every tool Switchboard works with, not only Claude Code, with
+  a table of what works with each. The demo has made-up Codex, Qwen Code and Aider chats too.
+- **A copy to another drive** is never removed if the session wrote to it while it was being copied.
+- **One opener at a time**: two windows, or a window and the phone, can't open the same session twice.
+- **Moving to another folder** is recorded first, so a crash can't lose where it belongs, and a move
+  between two folders that Claude files under the same name still counts.
+- **Two windows** can't undo each other's settings, presets or list of what to reopen.
+- **Part 2 of a handover** isn't forgotten if Switchboard stops while opening it.
+- **Voice**: words you spoke go to the chat you spoke in, even if you switch chats meanwhile.
+- **Messages to a session** say clearly that quoted items are not instructions.
+- **Other tools**: OpenCode in folders with # or ? in their names, OpenCode ids with dashes, one busy
+  Crush project no longer stops the others, Aider chats are found in any folder a tool has worked in
+  and show as open, and their times are right.
+- **Smaller**: links show where they really go; the New session window stays open if starting fails;
+  saving a chat doesn't freeze the window or empty an older file; the activity log keeps your place;
+  one Phone or Voice window at a time; Esc closes search first; quitting during a move asks first.
+- Deleting every session also clears their searchable text. Damaged entries in Switchboard's own
+  files are ignored instead of stopping the list.
+
 ## 0.9.0
 
 - **Easier install**: one line to paste. The installer finds the right Python, notes where Claude

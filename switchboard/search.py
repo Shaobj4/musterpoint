@@ -178,9 +178,6 @@ def _update(sessions, progress, clean):
                 os.replace(DB + end, DB + ".bad" + end)
         db = connect()
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
-    if not sessions and known:                       # the list couldn't be read: forget nothing
-        db.close()
-        return 0, 0.0
     live_ids = {s["id"] for s in sessions}
     for sid in set(known) - live_ids:                        # binned / gone
         _forget(db, sid)

@@ -150,7 +150,9 @@ search.update(s)
 c = lambda q="select count(*) from msgs": search.reader().execute(q).fetchone()[0]
 n0 = c()
 assert n0 > 10 and search.search("half")
-search.update([])
+search.update([])                       # every session gone (all deleted): so is their text
+assert c() == 0
+search.update(s)
 assert c() == n0
 for x in s:
     open(x["path"], "a").write(
@@ -255,9 +257,13 @@ assert (
 )
 # 16 closing one by one before a restart keeps the full list
 lv = lambda *i: {k: {"kind": "interactive", "cwd": "/", "name": k} for k in i}
+real_live = core.live_sessions
+core.live_sessions = lambda: lv("a", "b", "c")
 core.snapshot(lv("a", "b", "c"), [])
 core.expect_closed()
+core.live_sessions = lambda: lv("a")
 core.snapshot(lv("a"), [])
+core.live_sessions = real_live
 assert len(json.load(open(core.OPEN_SET))["sessions"]) == 3
 # 17 the family scan: one odd file, and no slower for many sessions
 open(ss[3]["path"], "a").write('["tool_use","HANDOVER"]\n')

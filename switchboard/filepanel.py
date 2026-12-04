@@ -18,7 +18,7 @@ TEXT = {".txt", ".py", ".js", ".ts", ".json", ".css", ".html", ".sh", ".toml", "
 PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
 # never handed to whatever would run them: "Open with" lets you choose an editor
 RUNS = {".sh", ".py", ".desktop", ".run", ".appimage", ".exe", ".jar", ".bat", ".pl", ".rb", ".msi",
-        ".bin", ".com", ".scr", ".ps1", ".js", ".vbs"}
+        ".bin", ".com", ".scr", ".ps1", ".js", ".vbs", ".lnk", ".cpl", ".cmd", ".reg", ".hta", ".wsf"}
 BIG = 600_000
 
 
@@ -33,6 +33,8 @@ def choice(ui, path):
     if ext in RUNS or os.access(path, os.X_OK):
         return None
     kind, _sure = Gio.content_type_guess(path, None)
+    if Gio.content_type_can_be_executable(kind) and not kind.startswith("text/"):
+        return None                                   # a program: you choose what opens it
     return Gio.AppInfo.get_default_for_type(kind, False)
 
 
@@ -69,6 +71,7 @@ class FilePanel(Gtk.Box):
         st.set_enable_javascript(False)
         st.set_auto_load_images(False)
         self.web = WebKit2.WebView(settings=st)
+        self.web.connect("mouse-target-changed", Reader.show_target)
         self.web.connect("decide-policy", lambda w, d, k: Reader.on_policy(self, w, d, k))
         self.stack.add_named(self.web, "web")
         self.pic = Gtk.Image()
@@ -185,7 +188,7 @@ class FilePanel(Gtk.Box):
             more = "<p><i>Only the first part is shown.</i></p>" if len(raw) > BIG else ""
             if ext == ".md":
                 import re
-                body = re.sub(r'href="(?!https?://|mailto:)[^"]*"', 'href="#"', _md().convert(text))
+                body = re.sub(r'(<a\b[^>]*?)href="(?!https?://|mailto:)[^"]*"', r'\1href="#"', _md().convert(text))
             else:
                 body = "<pre>" + html.escape(text) + "</pre>"
             return self.page(body + more)

@@ -39,16 +39,11 @@ def find_models():
 
 def save(program, model, device):
     """Write the three settings and use them straight away. Other settings are kept."""
-    from .core import atomic_write
-    try:
-        with open(CONFIG_FILE) as fh:
-            cfg = json.load(fh)
-        mode = os.stat(CONFIG_FILE).st_mode & 0o777
-    except FileNotFoundError:
-        cfg, mode = {}, 0o600
+    from . import config
     new = {"whisper_bin": program, "whisper_model": model, "whisper_device": device}
-    cfg.update(new)
-    atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2), mode)
+    bad = config.put_many(new)
+    if bad:
+        raise ValueError(bad)
     CFG.update(new)
 
 

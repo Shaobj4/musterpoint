@@ -130,7 +130,8 @@ class Sessions(Gtk.Window):
         if self.density not in DENSITY:
             self.density = "comfortable"
         self.scale_pct = 100
-        self._base_dpi = Gtk.Settings.get_default().get_property("gtk-xft-dpi") or 96 * 1024
+        dpi = Gtk.Settings.get_default().get_property("gtk-xft-dpi")
+        self._base_dpi = dpi if dpi and dpi > 0 else 96 * 1024
         self.apply_theme(self.ui.get("theme", SYSTEM), refresh=False)
         self.set_scale(int(self.ui.get("scale", 100)), save=False)
 
@@ -295,10 +296,14 @@ class Sessions(Gtk.Window):
 
     def show_phone(self):
         from .phonesetup import PhoneSetup
+        if getattr(self, "_phone", None) is not None and self._phone.get_visible():
+            return self._phone.present()              # one window, not one per click
         self._phone = PhoneSetup(self)
 
     def show_voice(self):
         from .voicesetup import VoiceSetup
+        if getattr(self, "_voice", None) is not None and self._voice.get_visible():
+            return self._voice.present()
         self._voice = VoiceSetup(self)
 
     def show_appearance(self):
@@ -1384,6 +1389,7 @@ class Sessions(Gtk.Window):
         b = mic.button(widget, self.say)
         if b:
             row.pack_start(b, False, False, 0)
+        return b
 
     def typing_answer(self):
         """True while any answer box holds text: a redraw would wipe it."""
@@ -1642,7 +1648,10 @@ class Sessions(Gtk.Window):
             k.get_style_context().add_class("sb-key")
             v = Gtk.Label(xalign=0, selectable=True)
             v.set_line_wrap(True)
-            v.set_line_wrap_mode(Pango.WrapMode.CHAR)
+            v.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            no_hyphens = Pango.AttrList()                 # folder names wrap without a made-up hyphen
+            no_hyphens.insert(Pango.attr_insert_hyphens_new(False))
+            v.set_attributes(no_hyphens)
             v.set_max_width_chars(30)
             grid.attach(k, 0, r, 1, 1)
             grid.attach(v, 1, r, 1, 1)
@@ -1670,7 +1679,7 @@ class Sessions(Gtk.Window):
         acts.pack_start(self._btn("Read", "accessories-text-editor-symbolic",
                                   "Read the conversation without opening the session   Space",
                                   self.on_read), False, False, 0)
-        acts2.pack_start(self._btn("Hand over", "go-jump-symbolic",
+        acts2.pack_start(self._btn_keep("d_hand", "Hand over", "go-jump-symbolic",
                                   "The session writes everything down, then part 2 opens with "
                                   "the same settings", self.on_handover), False, False, 0)
         acts2.pack_start(self._btn("Copy resume command", "edit-copy-symbolic",
@@ -1711,6 +1720,11 @@ class Sessions(Gtk.Window):
         self.fullscreened = bool(ev.new_window_state & Gdk.WindowState.FULLSCREEN)
         self.maximized = bool(ev.new_window_state & Gdk.WindowState.MAXIMIZED)
 
+    def _btn_keep(self, name, *a, **k):
+        b = self._btn(*a, **k)
+        setattr(self, name, b)
+        return b
+
     def save_ui(self):
         col, order = self.sort.get_sort_column_id()
         ui = dict(self.ui)
@@ -1735,8 +1749,7 @@ class Sessions(Gtk.Window):
         self.ui = ui
         try:
             os.makedirs(STATE, exist_ok=True)
-            with open(UI, "w") as fh:
-                json.dump(ui, fh)
+            atomic_write(UI, json.dumps(ui))         # a full disk can't leave it half-written
         except OSError:
             pass
 
@@ -1761,6 +1774,10 @@ class Sessions(Gtk.Window):
         self._logh = alloc.height - pane.get_position()
 
     def on_quit(self, *_):
+        if getattr(self, "_moving", False) and not self.confirm(
+                "Sessions are still being moved. If you quit now, the move stops part-way; nothing is "
+                "lost, and restoring finishes it.\n\nQuit anyway?", "Quit", True):
+            return True
         self.save_ui()
         return False
 
@@ -1785,17 +1802,25 @@ class Sessions(Gtk.Window):
 
     def say(self, t):
         buf = self.log.get_buffer()
+        adj = self.log.get_parent().get_vadjustment() if hasattr(self.log.get_parent(), "get_vadjustment") else None
+        at_end = not adj or adj.get_value() >= adj.get_upper() - adj.get_page_size() - 40
         buf.insert(buf.get_end_iter(), f"{time.strftime('%H:%M:%S')}  {t}\n")
-        self.log.scroll_to_iter(buf.get_end_iter(), 0.0, False, 0, 0)
+        if buf.get_line_count() > 3000:               # the oldest lines go
+            buf.delete(buf.get_start_iter(), buf.get_iter_at_line(buf.get_line_count() - 2500))
+        if at_end:                                    # don't pull you down while you read older lines
+            self.log.scroll_to_iter(buf.get_end_iter(), 0.0, False, 0, 0)
 
     def reload(self):
+        self._reload_no = no = getattr(self, "_reload_no", 0) + 1
+
         def work():
             try:
                 s = all_sessions()
             except Exception as e:           # never take the window down
                 GLib.idle_add(self.say, f"❌ could not read sessions: {e}")
                 return
-            GLib.idle_add(self.loaded, s)
+            # an older reading that finishes late must not bring back what has gone since
+            GLib.idle_add(lambda: (no == self._reload_no and self.loaded(s), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
     def context_markup(self, s):
@@ -2120,7 +2145,7 @@ class Sessions(Gtk.Window):
             self.on_reopen()
 
     def update_summary(self):
-        inter = {k: v for k, v in self.live.items() if v["kind"] == "interactive"}
+        inter = {k: v for k, v in self.live.items() if k and v["kind"] in ("interactive", "agent")}
         rc = sum(1 for v in inter.values() if v["remote"])
         needs = sum(1 for v in inter.values() if v["status"] == "waiting")
         self.header.set_subtitle(f"{len(inter)} open · {rc} on your phone · "
@@ -2355,6 +2380,9 @@ class Sessions(Gtk.Window):
             k.show()
             v.show()
         self.d_open.get_child().get_children()[-1].set_label("Show" if lv else "Open")
+        self.d_hand.set_sensitive(agents.agent_of(s) == "claude")
+        self.d_hand.set_tooltip_text(None if agents.agent_of(s) == "claude" else
+                                     "Hand over works only with Claude sessions so far")
         self.d_open.set_sensitive(True)
         self.d_sum.show()
         if getattr(self, "_sum_shown", None) != (s["id"], s["size"]) or self._sum_want == s["id"]:
@@ -2621,6 +2649,7 @@ class Sessions(Gtk.Window):
         self.chat.text.grab_focus()
 
     def hide_chat(self):
+        self.chat.stop_mic()
         k = self.view_key
         self.pages.set_visible_child_name(k if k in self.PAGES else "list")
         self.chat.make_room()
@@ -2735,6 +2764,9 @@ class Sessions(Gtk.Window):
         k = ev.keyval
         if k == Gdk.KEY_F11:
             self.toggle_fullscreen()
+            return True
+        if k == Gdk.KEY_Escape and self.searchbar.get_search_mode():
+            self.searchbar.set_search_mode(False)     # first close what is on top
             return True
         if k == Gdk.KEY_Escape and self.pages.get_visible_child_name() == "chat":
             self.hide_chat()
@@ -2894,9 +2926,28 @@ class Sessions(Gtk.Window):
         if len(ids) != 1:
             return
         from .reader import Reader
-        r = Reader(self, self.by_id[ids[0]], say=self.say)
-        r.export()
-        r.destroy()
+        s = self.by_id[ids[0]]
+        d = Gtk.FileChooserDialog(title="Save as Markdown", transient_for=self,
+                                  action=Gtk.FileChooserAction.SAVE)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Save", Gtk.ResponseType.OK)
+        d.set_do_overwrite_confirmation(True)
+        d.set_current_folder(os.path.join(HOME, "Documents") if os.path.isdir(os.path.join(HOME, "Documents")) else HOME)
+        d.set_current_name(re.sub(r"[^\w .-]+", "", s["title"])[:60].strip() + ".md")
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if not path:
+            return
+        self.say(f"  💾 saving {s['title'][:50]}…")
+
+        def work():                                   # a big conversation takes a while
+            try:
+                export_markdown(s, path)
+                msg = f"  💾 saved: {short_dir(path)}"
+            except Exception as e:
+                msg = f"  ❌ not saved: {e}"
+            GLib.idle_add(self.say, msg)
+        threading.Thread(target=work, daemon=True).start()
 
     def on_fork(self):
         ids = [i for i in self.selected_ids() if i in self.by_id]
@@ -3269,6 +3320,12 @@ class Sessions(Gtk.Window):
         self.ask_handovers(live)
         for sid, h in load_state()["handovers"].items():
             s = self.by_id.get(sid)
+            if h.get("phase") == "opening":           # Switchboard stopped while opening part 2
+                if time.time() - h.get("asked", 0) > 120:
+                    update_state(lambda st, sid=sid: st["handovers"].get(sid, {}).update(
+                        failed="Switchboard stopped while opening part 2. Look for it first; "
+                               "if it isn't there, try again", stage="open", phase=""))
+                continue
             if not s or h.get("failed") or h.get("phase") == "queued" or (sid in live and live[sid]["status"] != "idle"):
                 continue                              # working, or stopped at a question
             if not handover.ready(h["path"])[0]:
@@ -3302,7 +3359,9 @@ class Sessions(Gtk.Window):
             mine = []                                   # taken once, even with two windows open
 
             def take(st):
-                if st["handovers"].pop(sid, None):
+                e = st["handovers"].get(sid)
+                if e and e.get("phase") != "opening":
+                    e.update(phase="opening", asked=time.time())
                     mine.append(1)
             update_state(take)
             if mine:
@@ -3312,6 +3371,7 @@ class Sessions(Gtk.Window):
                     ok, msg = False, str(e)
                 if ok:
                     family.expect(sid, "handover", self.sessions, h["path"])
+                    update_state(lambda st: st["handovers"].pop(sid, None))
                 if not ok:                            # keep it, with a way to try again
                     update_state(lambda st: st["handovers"].__setitem__(
                         sid, dict(h, failed=msg or "unknown reason", stage="open")))

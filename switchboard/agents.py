@@ -190,7 +190,7 @@ def _codex():
 def _opencode_lines(real, title, cwd):
     if title:
         yield {"type": "ai-title", "aiTitle": redact(title), "cwd": cwd}
-    db = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=3)
+    db = _db(OPENCODE_DB)
     try:
         rows = db.execute("SELECT type, data, time_created FROM session_message WHERE "
                           "session_id=? ORDER BY seq", (real,)).fetchall()
@@ -220,7 +220,7 @@ def _opencode_lines(real, title, cwd):
 def _opencode():
     if not os.path.isfile(OPENCODE_DB):
         return
-    db = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=3)
+    db = _db(OPENCODE_DB)
     try:
         rows = db.execute("SELECT id, title, directory, time_updated, time_created FROM session_v2 "
                           "WHERE parent_id IS NULL").fetchall()
@@ -228,7 +228,7 @@ def _opencode():
     finally:
         db.close()
     for real, title, cwd, upd, made in rows:
-        if not isinstance(real, str) or not real.replace("_", "").isalnum():
+        if not isinstance(real, str) or not SAFE_ID.match(real):
             continue
         yield real, [upd, count.get(real, 0), title], (upd or made or 0) / 1000, \
             (lambda real=real, t=title, c=cwd: _opencode_lines(real, t or "", c or ""))
@@ -380,7 +380,7 @@ def _crush():
             finally:
                 db.close()
         except sqlite3.Error:
-            raise
+            continue                                  # one busy or damaged project: the others go on
         for real, title, upd, n in rows:
             if isinstance(real, str) and SAFE_ID.match(real):
                 yield real, [str(upd), n, title], _when(upd), \
@@ -396,7 +396,10 @@ def _aider_chats(text):
 
 
 def _aider_lines(start, text, cwd):
-    ts = start.replace(" ", "T")
+    try:                                              # Aider writes its local time
+        ts = _iso(time.mktime(time.strptime(start, "%Y-%m-%d %H:%M:%S")) * 1000)
+    except (ValueError, OverflowError):
+        ts = ""
     kind, buf = "", []
 
     def flush():
@@ -518,7 +521,8 @@ def index():
 def places():
     """(agent, our id, real id, copy) for every chat."""
     for sid, v in index().items():
-        if core.SESSION_ID.match(sid) and v.get("agent") in SOURCES:
+        if isinstance(v, dict) and isinstance(v.get("real"), str) and core.SESSION_ID.match(sid) \
+                and v.get("agent") in SOURCES:
             yield v["agent"], sid, v["real"], _copy(v["agent"], sid)
 
 
@@ -559,8 +563,15 @@ def live():
         except OSError:
             continue
         names = [os.path.basename(a) for a in args[:3]]
-        for real in want.keys() & set(args):
-            a, sid = want[real]
+        found = [want[r] for r in want.keys() & set(args)]
+        if "aider" in names and "--restore-chat-history" in args:
+            try:                                      # Aider is opened by folder: its newest chat
+                here = os.readlink(p[:-len("cmdline")] + "cwd")
+            except OSError:
+                here = ""
+            found += [v for r, v in want.items() if v[0] == "aider" and
+                      os.path.dirname(r.rsplit("#", 2)[0]) == here and _aider_latest(r)]
+        for a, sid in found:
             if a in names and sid not in out:
                 out[sid] = {"pid": int(p.split("/")[2]), "cwd": "", "name": "", "status": "idle",
                             "remote": False, "waitingFor": "", "tmux": "", "kind": "agent"}
