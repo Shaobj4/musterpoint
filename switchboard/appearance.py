@@ -92,6 +92,31 @@ class AppearanceDialog(Gtk.Dialog):
             rb.connect("toggled", lambda b, k=key: b.get_active() and self.win.set_layout(k))
             box.pack_start(rb, False, False, 0)
 
+        # Families
+        head("Families in the list", "A session continued in another (a part 2, or a copy) is one family. "
+                                     "This works when the list is sorted by Last active.")
+        group = None
+        for key, label, desc in parent.FAM_MODES:
+            rb = Gtk.RadioButton.new_from_widget(group)
+            group = group or rb
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(f"<b>{label}</b>  <small>{desc}</small>")
+            rb.add(l)
+            rb.set_active(parent.fam_mode() == key)
+            rb.connect("toggled", lambda b, k=key: b.get_active() and self.win.set_family_view(mode=k))
+            box.pack_start(rb, False, False, 0)
+        looks = Gtk.Box(spacing=12, margin_start=24)
+        looks.pack_start(Gtk.Label(label="Earlier parts look:"), False, False, 0)
+        group = None
+        for key, label in parent.FAM_LOOKS:
+            rb = Gtk.RadioButton.new_with_label_from_widget(group, label)
+            group = group or rb
+            rb.set_active(parent.ui.get("fam_look", "faded") == key)
+            rb.connect("toggled", lambda b, k=key: b.get_active() and self.win.set_family_view(look=k))
+            looks.pack_start(rb, False, False, 0)
+        box.pack_start(looks, False, False, 0)
+
         # Size
         head("Size", "Makes text (and everything sized by it) smaller or bigger. "
                      "Shortcuts: Ctrl+= bigger, Ctrl+− smaller, Ctrl+0 reset.")

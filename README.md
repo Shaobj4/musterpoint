@@ -40,6 +40,8 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 ## What it does
 
 **See everything**
+- **Families**: a session's earlier parts (before a handover, or the original of a copy) sit just
+  under its newest part, smaller, or hidden if you prefer.
 - **Every session in one list**, from every tool, with a badge for each: status (working, needs you,
   open, on your phone), folder, last active, size and model. Sort, search, group, favourite, rename,
   archive. Very short sessions are hidden until you ask.

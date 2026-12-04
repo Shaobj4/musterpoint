@@ -1549,6 +1549,7 @@ class Sessions(Gtk.Window):
         self.sort = Gtk.TreeModelSort(model=self.filter)
         for c in (C_TITLE, C_DIR, C_STATUS):
             self.sort.set_sort_func(c, self.status_sort if c == C_STATUS else _text_sort(c), None)
+        self.sort.set_sort_func(C_MTIME, self.time_sort, None)
         try:
             self.sort.set_sort_column_id(int(self.ui["col"]), Gtk.SortType(int(self.ui["order"])))
         except (KeyError, ValueError, TypeError):
@@ -1855,6 +1856,69 @@ class Sessions(Gtk.Window):
             seen[path] = os.path.isdir(path)
         return seen[path]
 
+    # ---- families in the list ---------------------------------------------------------
+
+    FAM_MODES = [("group", "Grouped", "A session's earlier parts sit just under its newest part."),
+                 ("hide", "Grouped, earlier parts hidden", "Only the newest part shows, with how many came before. "
+                  "Search still finds them all."),
+                 ("off", "Off", "Every session on its own, by time.")]
+    FAM_LOOKS = [("small", "Smaller"), ("faded", "Smaller and faded"), ("italic", "Smaller, faded and italic")]
+
+    def fam_mode(self):
+        return self.ui.get("fam_mode", "group")
+
+    def find_families(self):
+        """{id: (family's newest time, is it the newest part, how many parts)} for sessions with
+        known earlier or later parts. Each family's newest part leads it."""
+        st, out = self._detail_state(), {}
+        by_root = {}
+        for s in self.sessions:
+            up = family.ancestors(s["id"], st)
+            root = next((u for u in reversed(up) if u in self.by_id), s["id"]) if up else s["id"]
+            by_root.setdefault(root, []).append(s)
+        for members in by_root.values():
+            if len(members) < 2:
+                continue
+            head = max(members, key=lambda x: x["mtime"])
+            for m in members:
+                out[m["id"]] = (head["mtime"], m is head, len(members))
+        self._fam = out
+
+    def set_family_view(self, mode=None, look=None):
+        if mode:
+            self.ui["fam_mode"] = mode
+        if look:
+            self.ui["fam_look"] = look
+        self.save_ui()
+        self.restyle_families()
+
+    def restyle_families(self):
+        """Families changed (a link, or a setting): redraw titles, then filter and sort again."""
+        self.find_families()
+        for row in self.store:
+            s = self.by_id.get(row[C_ID])
+            if s:
+                row[C_TITLE_MK] = self.title_markup(s)
+                row[C_MTIME] = s["mtime"] + 0.0           # touching it re-sorts the row
+        self.filter.refilter()
+        self.rebuild_nav()
+
+    def time_sort(self, model, a, b, _d):
+        """Last active: newest first, and in Grouped, a family stays together under its newest part."""
+        def key(it):
+            t = model[it][C_MTIME]
+            f = getattr(self, "_fam", {}).get(model[it][C_ID]) if self.fam_mode() != "off" else None
+            return (f[0], f[1], t) if f else (t, True, t)
+        x, y = key(a), key(b)
+        return (x > y) - (x < y)
+
+    def earlier_markup(self, text):
+        """How an earlier part of a family looks (Appearance)."""
+        look = self.ui.get("fam_look", "faded")
+        attrs = ' size="smaller"' + (' alpha="70%"' if look in ("faded", "italic") else "") + \
+            (' style="italic"' if look == "italic" else "")
+        return f"<span{attrs}>{text}</span>"
+
     def status_sort(self, model, a, b, _d):
         x, y = self.status_rank(model[a][C_ID]), self.status_rank(model[b][C_ID])
         if x != y:
@@ -1926,22 +1990,33 @@ class Sessions(Gtk.Window):
             star = "⭐ " if s.get("fav") else ""
             return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{n} match"
                     f"{'es' if n != 1 else ''}</span></small>\n<small>{snip}</small>")
+        f = getattr(self, "_fam", {}).get(s["id"]) if self.fam_mode() != "off" else None
+        if f and not f[1]:                            # an earlier part, under its newest one
+            return "    ↳ " + self.earlier_markup(self._plain_title(s))
+        tail = ""
+        if f:
+            tail = (f"  <small><span alpha='60%'>🌳 +{f[2] - 1} earlier part{'s' if f[2] > 2 else ''}</span></small>"
+                    if self.fam_mode() == "hide" else
+                    f"  <small><span alpha='60%'>🌳 {f[2]} parts</span></small>")
+        return self._plain_title(s, tail)
+
+    def _plain_title(self, s, tail=""):
         if getattr(self, "density", "") == "compact":
             star = "⭐ " if s.get("fav") else ""
             grp = f"  <small><span alpha='55%'>{_esc(s['group'])}</span></small>" \
                 if s.get("group") else ""
-            return f"<b>{star}{_esc(s['title'])}</b>{grp}"
+            return f"<b>{star}{_esc(s['title'])}</b>{tail}{grp}"
         sub = (s.get("first_prompt") or s.get("last_prompt") or "").replace("\n", " ")
         star = "⭐ " if s.get("fav") else ""
         grp = f"{s['group']} · " if s.get("group") else ""
         par = self.by_id.get(family.parent(s["id"], self._detail_state()))
-        if par:
+        if par and self.fam_mode() == "off":          # grouped, the list itself shows it
             grp = f"↳ {par['title'][:34]} · " + grp
         if sub and sub[:60] != s["title"][:60]:
             line2 = grp + sub[:140]
         else:
             line2 = grp.rstrip(" ·")
-        top = f"<b>{star}{_esc(s['title'])}</b>"
+        top = f"<b>{star}{_esc(s['title'])}</b>{tail}"
         if getattr(self, "density", "") == "spacious":
             more = self.detail_line(s)
             if more:
@@ -1961,6 +2036,8 @@ class Sessions(Gtk.Window):
         snapshot(self.live, sessions)
         keep = self.selected_ids()
         place = self.view.get_vadjustment().get_value() if self.view.get_vadjustment() else 0
+        self._dst = (0, None)
+        self.find_families()
         self.store.clear()
         for s in sessions:
             self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
@@ -2056,15 +2133,9 @@ class Sessions(Gtk.Window):
 
     def refresh_grown(self):
         """Bring size, time and title of sessions that have grown up to date, in place."""
-        def changed(s):
-            try:
-                st = os.stat(s["path"])
-            except OSError:
-                return False
-            return st.st_size != s["size"]
-        others = len(self.agents_here) > 1 or any(agents.program(a) for a in agents.SOURCES)
-        if getattr(self, "_growing", False) or not (
-                others or any(changed(s) for s in self.sessions)):
+        # Other tools' chats are found by reading their own files, which works whether or not the
+        # tool is installed here: so always look (once a minute, in the background)
+        if getattr(self, "_growing", False):
             return
         self._growing = True
 
@@ -2196,6 +2267,9 @@ class Sessions(Gtk.Window):
         if not self.show_small.get_active() and is_small(s) \
                 and s["id"] not in self.live and not q:
             return False
+        f = getattr(self, "_fam", {}).get(s["id"])
+        if f and not f[1] and self.fam_mode() == "hide" and not q and s["id"] not in self.live:
+            return False                              # an earlier part: its newest part stands for it
         if q:
             hay = f"{s['title']} {s['cwd']} {s.get('first_prompt', '')}".lower()
             if all(w in hay for w in q.split()):
@@ -3521,34 +3595,71 @@ class Sessions(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=16)
         rows = family.tree(sid)
         if len(rows) == 1:
-            box.add(Gtk.Label(xalign=0, label="No older or newer parts are known for this session."))
+            box.add(Gtk.Label(xalign=0, label="No earlier or later parts are known for this session."))
+        else:
+            top = Gtk.Label(xalign=0)
+            top.set_markup("<b>This family, oldest first</b>  <small>(● is this session; click one to go to it)</small>")
+            box.add(top)
         for depth, x in rows:
             b = self._family_button(("● " if x == sid else "") + ("↳" if depth else ""), x)
             b.set_margin_start(22 * min(depth, 8))
             box.add(b)
         box.add(Gtk.Separator(margin_top=8, margin_bottom=8))
-        box.add(Gtk.Label(xalign=0, label="This session continues:"))
-        pick = Gtk.ComboBoxText()
-        pick.append("", "(nothing)")
-        for s in self.sessions[:200]:
-            if s["id"] != sid:
-                pick.append(s["id"], f"{s['title'][:60]}  ({ago(s['mtime'])})")
-        pick.set_active_id(family.parent(sid) or "")
+        head = Gtk.Label(xalign=0)
+        head.set_line_wrap(True)
+        head.set_markup("<b>Is this a later part of another session?</b>\n<small>For example, part 2 after "
+                        "a handover. Switchboard links part 2s and copies by itself; use this for ones it "
+                        "missed. Pick the earlier session, or “Not a later part”.</small>")
+        box.add(head)
+        find = Gtk.SearchEntry(placeholder_text="Find the earlier session by its name or folder")
+        box.add(find)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        lst.set_activate_on_single_click(True)
+        me = self.by_id[sid]
+        here = lambda x: x.get("cwd") == me.get("cwd")
+        older = sorted((x for x in self.sessions if x["id"] != sid and x["mtime"] <= me["mtime"] + 3600),
+                       key=lambda x: (not here(x), -x["mtime"]))      # same folder first, newest first
+        choices = [("", "Not a later part of any session", "")] + [
+            (x["id"], x["title"], f"{short_dir(x.get('cwd') or '')} · {ago(x['mtime'])}") for x in older[:400]]
+        now = family.parent(sid) or ""
+        for pid, title, where in choices:
+            r = Gtk.ListBoxRow()
+            r.pid, r.words = pid, f"{title} {where}".lower()
+            l = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, margin=6)
+            l.set_markup(("✓ " if pid == now else "") + f"<b>{_esc(title[:70])}</b>"
+                         + (f"  <small><span alpha='60%'>{_esc(where)}</span></small>" if where else ""))
+            r.add(l)
+            lst.add(r)
+        lst.set_filter_func(lambda r: not find.get_text().strip() or all(
+            w in r.words for w in find.get_text().lower().split()))
+        find.connect("search-changed", lambda *_: lst.invalidate_filter())
         msg = Gtk.Label(xalign=0)
         msg.set_line_wrap(True)
 
-        def chosen(c):
-            p = c.get_active_id()
-            bad = family.link(sid, p) if p else family.unlink(sid)
-            msg.set_text(f"Not saved: {bad}" if bad else "Saved.")
+        def chosen(_l, r):
+            bad = family.link(sid, r.pid) if r.pid else (family.unlink(sid) or "")
+            msg.set_text(f"Not saved: {bad}" if bad else ("Saved: this is now a later part of “"
+                                                          + self.by_id[r.pid]["title"][:60] + "”." if r.pid
+                                                          else "Saved: not a later part of anything."))
+            for row in lst.get_children():
+                row.get_child().set_markup(("✓ " if row.pid == (r.pid if not bad else now) else "")
+                                           + row.get_child().get_label().lstrip("✓ "))
             self._dst = (0, None)
             self.show_family()
-        pick.connect("changed", chosen)
-        box.add(pick)
+            self.restyle_families()
+        lst.connect("row-activated", chosen)
+        pick = Gtk.ScrolledWindow()                   # a plain list: no empty space above it
+        pick.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        pick.set_min_content_height(220)
+        pick.add(lst)
+        frame = Gtk.Frame()
+        frame.add(pick)
+        box.add(frame)
         box.add(msg)
         sw = Gtk.ScrolledWindow()
         sw.add(box)
         d.get_content_area().pack_start(sw, True, True, 0)
+        d.set_default_size(620, 560)
         d.show_all()
         return d
 
@@ -3587,12 +3698,14 @@ class Sessions(Gtk.Window):
             card.get_style_context().add_class("sb-card")
             l = Gtk.Label(xalign=0)
             l.set_line_wrap(True)
-            l.set_markup(f"<b>{_esc(name(c))}</b>\ncontinues <b>{_esc(name(p))}</b>?\n"
+            l.set_markup(f"Is <b>{_esc(name(c))}</b>\na later part of <b>{_esc(name(p))}</b>?\n"
                          f"<small>{_esc(why)}</small>")
             card.pack_start(l, True, True, 0)
 
             def answer(yes, c=c, p=p, card=card):
                 bad = family.link(c, p) if yes else family.refuse(c, p)
+                if yes and not bad:
+                    self.restyle_families()
                 if bad:
                     self.say(f"  ❌ not linked: {bad}")
                 card.destroy()

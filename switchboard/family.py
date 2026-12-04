@@ -18,7 +18,7 @@ NAME = re.compile(r"(?<![\w./~+-])[\w./~+-]{0,220}?(?:HANDOVER|HANDOFF|TAKEOVER|
                   r"[\w.+-]{0,120}?\.md(?![\w])", re.I)
 LINE = 400_000                    # longer lines are pasted files or pictures, not handovers
 GENERIC = {"handover.md", "handoff.md", "primer.md", "next-session.md", "takeover.md"}
-HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "Continues"}
+HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "A later part of"}
 
 
 def _data(st=None):

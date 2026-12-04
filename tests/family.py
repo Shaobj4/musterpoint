@@ -204,7 +204,10 @@ def go():
     assert any("Continued in" in x for x in lab(w.d_family))
     w.go_to(ids[4])
     assert w.selected_ids() == [ids[4]] and any("Part 2 of" in x for x in lab(w.d_family))
-    assert "↳" in w.title_markup(w.by_id[ids[4]])
+    w._dst = (0, None)
+    w.find_families()
+    t4 = w.title_markup(w.by_id[ids[4]])
+    assert "parts" in t4 or t4.startswith("    ↳"), "shown as one family: leading it, or under it"
     d = w.on_family()
     d.set_accept_focus(False)
     assert any("Part" in x or "↳" in x for x in lab(d))

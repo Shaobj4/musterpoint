@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2
+
+- **Families in the list**: a session's earlier parts (part 1 before a handover, the original of a
+  copy) sit just under its newest part, smaller and faded. Appearance has the choices: Grouped,
+  Grouped with earlier parts hidden, or Off, and how earlier parts look (smaller, faded, italic).
+- **Family tree window**: asks in plain words whether this is a later part of another session, with a
+  search box and a list instead of a long drop-down (which opened with a big empty space).
+- Tests now run on GitHub for every change.
+
 ## 0.9.1
 
 Reviewed by four AI models from different companies (Kimi, GPT and Gemini through OpenCode, and
