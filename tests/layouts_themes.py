@@ -158,11 +158,11 @@ def s2():
     k = w.side_tools.get_children()
     tries[0] += 1
     if tries[0] < 12 and not (
-        len(k) == 9 and all(c.get_mapped() and c.get_allocated_height() > 15 for c in k)
+        len(k) == 10 and all(c.get_mapped() and c.get_allocated_height() > 15 for c in k)
     ):
         GLib.timeout_add(400, s2)
         return
-    assert len(k) == 9 and all(
+    assert len(k) == 10 and all(
         c.get_visible() and c.get_mapped() and c.get_allocated_height() > 15 for c in k
     ), "sidebar menu really shown"
     shot("sidebar")

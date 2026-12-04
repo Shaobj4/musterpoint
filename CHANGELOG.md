@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.4
+
+- **Pause all** (menu): closes every open Claude session cleanly and leaves the computer on. A bar at
+  the top offers to reopen them whenever you like.
+- **Pause and reboot** now asks what should happen: pause only, restart and reopen them after you
+  log in, or restart and leave them closed.
+- With many sessions open, the list in that window scrolls instead of growing off the screen.
+
 ## 0.9.3
 
 - **Reader and chat**: newer versions of Claude Code also save a copy of each request they send. Those

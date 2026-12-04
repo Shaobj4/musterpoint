@@ -70,8 +70,9 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 - **Phone page** (off until you switch it on): see your sessions and open them from your phone, over
   your own Tailscale network, with a passcode.
 - **Safe to retire?**: files, git state and open questions of an old session at a glance.
-- **Bin** with 30-day restore, **archive** to another drive, **move** to another folder, **fork**, and
-  **pause and reboot** (close everything cleanly and reopen it after you log in).
+- **Bin** with 30-day restore, **archive** to another drive, **move** to another folder, **fork**,
+  **pause all** (close everything cleanly; reopen it later with one click) and **pause and reboot**
+  (restart, then reopen everything after you log in, or leave it closed).
 
 **Start new ones**
 - A short wizard (Ctrl+N) for any installed tool: folder, model, effort, permission mode (including

@@ -547,6 +547,8 @@ class Sessions(Gtk.Window):
                  self.on_reopen),
                 ("Sessions", "starred-symbolic", "Summarise and sort all…", "Summarise",
                  self.on_summarise_all),
+                ("Sessions", "media-playback-pause-symbolic", "Pause all…", "Pause",
+                 lambda: self.on_pause_reboot("pause")),
                 ("Sessions", "system-reboot-symbolic", "Pause and reboot…", "Reboot",
                  self.on_pause_reboot),
                 ("Sessions", "view-list-symbolic", "Find family links…", "Family",
@@ -2223,6 +2225,13 @@ class Sessions(Gtk.Window):
 
     def on_banner(self, _bar, resp):
         lost = getattr(self, "_banner_lost", [])
+        if not lost and self.paused_ids():            # paused with Pause all
+            if resp == 2:
+                update_state(lambda st: st.pop("paused", None))
+                self.update_summary()
+            else:
+                self.on_reopen()
+            return
         if resp == 2:
             if lost:
                 update_state(lambda st: st["lost"].update(ids=[]))
@@ -2253,6 +2262,15 @@ class Sessions(Gtk.Window):
             more = f" and {len(lost) - 4} more" if len(lost) > 4 else ""
             self.banner_lbl.set_markup(f"<b>{len(lost)} sessions closed at the same moment</b> "
                                        f"— a crash, or a window shut with all its tabs:\n"
+                                       f"{_esc(names + more)}")
+            self.banner.show()
+            self.banner_lbl.show()
+        elif self.paused_ids():
+            p = self.paused_ids()
+            names = ", ".join(self.by_id[i]["title"][:30] for i in p[:4])
+            more = f" and {len(p) - 4} more" if len(p) > 4 else ""
+            when = time.strftime("%H:%M", time.localtime((load_state().get("paused") or {}).get("when", time.time())))
+            self.banner_lbl.set_markup(f"<b>{len(p)} session{'s' if len(p) != 1 else ''} paused</b> at {when}:\n"
                                        f"{_esc(names + more)}")
             self.banner.show()
             self.banner_lbl.show()
@@ -3973,7 +3991,18 @@ class Sessions(Gtk.Window):
         fill()
         d.show_all()
 
+    def paused_ids(self):
+        """Sessions paused (with Pause all) and not open again."""
+        p = load_state().get("paused") or {}
+        return [i for i in p.get("ids", []) if i in self.by_id and i not in self.live]
+
     def on_reopen(self):
+        if self.paused_ids():
+            ids = self.paused_ids()
+            update_state(lambda st: st.pop("paused", None))
+            self.say(f"Reopening the {len(ids)} paused session{'s' if len(ids) != 1 else ''}")
+            self.launch(ids)
+            return
         ids, how = before_reboot(self.sessions)
         if not ids:
             self.say("No record of sessions open before the reboot.")
@@ -3983,17 +4012,35 @@ class Sessions(Gtk.Window):
 
     # ---- pause & reboot ------------------------------------------------------------------
 
-    def build_pause_dialog(self, plan):
-        d = Gtk.Dialog(title="Pause & reboot", transient_for=self, modal=True,
+    PAUSE_MODES = [("pause", "Pause only", "The computer stays on. A bar at the top offers to reopen them "
+                    "whenever you like."),
+                   ("reopen", "Restart the computer, then reopen them", "They reopen by themselves after you "
+                    "log in."),
+                   ("reboot", "Restart the computer, and don't reopen them", "They stay closed; open any of "
+                    "them later from the list.")]
+
+    def build_pause_dialog(self, plan, mode="reopen"):
+        d = Gtk.Dialog(title="Pause sessions", transient_for=self, modal=True,
                        use_header_bar=True)
         d.set_default_size(640, -1)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
         d.get_content_area().add(box)
         head = Gtk.Label(xalign=0)
         head.set_line_wrap(True)
-        head.set_markup(f"<big><b>Pause {len(plan)} session{'s' if len(plan) != 1 else ''}, "
-                        "reboot, then reopen them after you log in?</b></big>")
+        head.set_markup(f"<big><b>Close {len(plan)} open session{'s' if len(plan) != 1 else ''} "
+                        "cleanly?</b></big>")
         box.pack_start(head, False, False, 0)
+        self.p_mode, group = {}, None
+        for key, label, desc in self.PAUSE_MODES:
+            rb = Gtk.RadioButton.new_from_widget(group)
+            group = group or rb
+            l = Gtk.Label(xalign=0)
+            l.set_line_wrap(True)
+            l.set_markup(f"<b>{label}</b>\n<small>{desc}</small>")
+            rb.add(l)
+            rb.set_active(key == mode)
+            box.pack_start(rb, False, False, 0)
+            self.p_mode[key] = rb
 
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.get_style_context().add_class("frame")
@@ -4010,17 +4057,20 @@ class Sessions(Gtk.Window):
             if p["remote"]:
                 row.pack_end(self._pill("📱", "sb-phone"), False, False, 0)
             lst.add(row)
-        box.pack_start(lst, False, False, 0)
+        many = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=300)
+        many.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)   # many open: it scrolls
+        many.add(lst)
+        box.pack_start(many, False, False, 0)
 
-        notes = ["Each session is closed cleanly (Claude saves every message as it goes), "
-                 "then reopened in its own window with the phone connection on.",
-                 "Sessions on external drives reopen once the drive is mounted "
+        notes = ["Each session is closed cleanly: Claude saves every message as it goes, so nothing "
+                 "is lost, and each can carry on where it stopped.",
+                 "After a restart, sessions on external drives reopen once the drive is mounted "
                  "(it waits up to 3 minutes)."]
         if any(p["scratch"] >= SCRATCH_WARN for p in plan):
             notes.append("<b>⚠ /tmp is wiped by every reboot.</b> The sessions marked "
                          "\"in /tmp\" have scratch files there: ask them to save anything "
                          "important first.")
-        notes.append("Other programs close as in any reboot: save your work first.")
+        notes.append("If you restart: other programs close as in any restart, so save your work first.")
         if can_reboot() != "yes":
             notes.append("Someone else is logged in (maybe over SSH), so your desktop will "
                          "show its own restart dialog to confirm.")
@@ -4036,27 +4086,40 @@ class Sessions(Gtk.Window):
             box.pack_start(self.p_wait, False, False, 0)
 
         d.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        go = d.add_button("Pause & reboot", Gtk.ResponseType.OK)
-        go.get_style_context().add_class("destructive-action")
+        go = d.add_button("", Gtk.ResponseType.OK)
+
+        def label(*_):
+            pause = self.p_mode["pause"].get_active()
+            go.set_label("Pause them" if pause else "Pause and restart")
+            ctx = go.get_style_context()
+            ctx.remove_class("suggested-action" if not pause else "destructive-action")
+            ctx.add_class("suggested-action" if pause else "destructive-action")
+        for rb in self.p_mode.values():
+            rb.connect("toggled", label)
+        label()
         return d, busy
 
-    def on_pause_reboot(self):
+    def on_pause_reboot(self, mode="reopen"):
         plan = pause_plan(self.sessions)
         if not plan:
-            if self.confirm("No Claude sessions are open. Reboot anyway?", "Reboot", True):
+            if mode == "pause":
+                self.say("No Claude sessions are open: there is nothing to pause.")
+            elif self.confirm("No Claude sessions are open. Restart the computer anyway?", "Restart", True):
                 self.say(do_reboot())
             return
-        d, busy = self.build_pause_dialog(plan)
+        d, busy = self.build_pause_dialog(plan, mode)
         d.show_all()
         ok = d.run() == Gtk.ResponseType.OK
         wait = self.p_wait.get_active() and bool(busy)
+        mode = next(k for k, rb in self.p_mode.items() if rb.get_active())
         d.destroy()
         if not ok:
             return
-        self.run_pause(plan, wait)
+        self.run_pause(plan, wait, mode)
 
-    def run_pause(self, plan, wait):
-        """Progress window: wait for busy ones, close each, count down, reboot."""
+    def run_pause(self, plan, wait, mode="reopen"):
+        """Progress window: wait for busy ones, close each, then (unless only pausing) count down
+        and restart. mode: "pause", "reopen" (after the restart) or "reboot" (don't reopen)."""
         prog = Gtk.Dialog(title="Pausing sessions", transient_for=self, modal=True,
                           use_header_bar=True)
         prog.set_default_size(560, 300)
@@ -4067,6 +4130,9 @@ class Sessions(Gtk.Window):
         state = {"cancel": False, "closed": False}
 
         def answered(*_):
+            if state.get("done"):                     # paused: just close this window
+                prog.destroy()
+                return
             state["cancel"] = True
             if state.get("waiting"):                  # the restart never came
                 state["waiting"] = False
@@ -4077,8 +4143,11 @@ class Sessions(Gtk.Window):
         prog.connect("response", answered)
         prog.show_all()
 
-        arm_reopen(plan)
-        self.say(f"⏸ Pause & reboot: {len(plan)} session(s) will reopen after login.")
+        if mode == "reopen":
+            arm_reopen(plan)
+        self.say(f"⏸ {len(plan)} session(s): " + {"pause": "pausing; the computer stays on",
+                                                   "reopen": "pausing; they reopen after the restart",
+                                                   "reboot": "closing for a restart; they won't reopen"}[mode])
 
         def ui(text):
             GLib.idle_add(lbl.set_markup, text)
@@ -4100,7 +4169,10 @@ class Sessions(Gtk.Window):
                 return
             lines = []
             closing = pause_plan(self.sessions)
-            arm_reopen(closing)                  # the record matches what is closed
+            if mode == "reopen":
+                arm_reopen(closing)              # the record matches what is closed
+            else:
+                expect_closed()                  # closed on purpose: not "lost"
             self._paused = [p["id"] for p in closing]
             for p in closing:
                 ok, msg = close_session(p)
@@ -4108,6 +4180,22 @@ class Sessions(Gtk.Window):
                 ui("<b>Closing sessions…</b>\n\n" + "\n".join(lines))
                 GLib.idle_add(self.say, f"  ⏸ {p['title'][:60]} — {msg}")
             state["closed"] = True
+            if mode == "pause":                  # nothing more: they wait to be reopened
+                ids = list(self._paused)
+                update_state(lambda st: st.__setitem__("paused", {"ids": ids, "when": time.time()}))
+                ui("<b>All paused.</b> The computer stays on.\n\n" + "\n".join(lines)
+                   + "\n\n<small>To carry on: the bar at the top of the window, or ☰ > Reopen what was "
+                   "open before.</small>")
+                state["done"] = True
+                GLib.idle_add(cancel.set_label, "Close")
+                GLib.idle_add(lambda: (setattr(self, "live", live_sessions()), self.update_summary(), False)[2])
+                return
+            if mode == "reboot":                 # nothing to offer after the restart either
+                for f in (OPEN_SET, PREV_SET):
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
             for n in range(5, 0, -1):
                 if state["cancel"]:
                     disarm_reopen()
@@ -4123,7 +4211,8 @@ class Sessions(Gtk.Window):
                 time.sleep(1)
             msg = do_reboot()
             GLib.idle_add(self.say, msg)
-            ui("<b>Rebooting…</b> Your sessions reopen after you log in.\n\n" + _esc(msg)
+            ui("<b>Restarting…</b> " + ("Your sessions reopen after you log in." if mode == "reopen"
+                                          else "Your sessions stay closed.") + "\n\n" + _esc(msg)
                + "\n\n<small>Still here? The computer didn't restart. Close this window to reopen "
                "the sessions that were paused.</small>")
             state["waiting"] = True
