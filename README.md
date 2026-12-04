@@ -2,6 +2,10 @@
 
 <h1 align="center">Switchboard</h1>
 
+<p align="center"><a href="https://github.com/Shaobj4/switchboard/actions/workflows/tests.yml"><img src="https://github.com/Shaobj4/switchboard/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+<a href="https://github.com/Shaobj4/switchboard/releases/latest"><img src="https://img.shields.io/github/v/release/Shaobj4/switchboard" alt="Latest release"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a></p>
+
 <p align="center"><b>One window for all your AI coding sessions.</b><br>
 Claude Code, Codex, OpenCode, Goose, Qwen Code, Crush and Aider, side by side.<br>
 See which ones need you, what each was doing, and get back to any of them in one click.</p>
