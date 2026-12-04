@@ -40,11 +40,11 @@ def connect():
         db.executescript("DROP TABLE msgids; DELETE FROM usage; DELETE FROM msgs; "
                          "DELETE FROM files; "
                          "CREATE TABLE IF NOT EXISTS msgids(id TEXT PRIMARY KEY, sid TEXT);")
-        db.execute("PRAGMA user_version = 4")
+        db.execute("PRAGMA user_version = 5")
         db.commit()
-    elif version == 3:           # messages that begin with "<" were left out: read the text
-        db.executescript("DELETE FROM msgs; DELETE FROM files;")      # again (counts stay)
-        db.execute("PRAGMA user_version = 4")
+    elif version in (3, 4):      # read the text again (counts stay): 3 left out messages that
+        db.executescript("DELETE FROM msgs; DELETE FROM files;")      # begin with "<", 4 took in
+        db.execute("PRAGMA user_version = 5")                         # copies of requests
         db.commit()
     return db
 
@@ -107,6 +107,8 @@ def _index_file(db, sid, path, start):
             e = record(raw)
             if e is None or not isinstance(e.get("message"), dict):
                 continue
+            if e.get("type") not in ("user", "assistant"):
+                continue                              # copies of requests, not messages
             ts = e.get("timestamp") if isinstance(e.get("timestamp"), str) else ""
             msg = e["message"]
             if e.get("type") == "user":

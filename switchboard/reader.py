@@ -104,8 +104,12 @@ body {{ background:{bg}; color:{fg}; font: 15px/1.55 "Ubuntu", "Noto Sans", sans
 h1.t {{ font-size: 22px; margin: 4px 0 2px; }}
 .meta {{ opacity:.6; font-size: 13px; margin-bottom: 18px; }}
 .msg {{ border-radius: 12px; padding: 10px 14px; margin: 12px 0; }}
-.user {{ background: {_rgba(accent, .16)}; border: 1px solid {_rgba(accent, .4)}; margin-left: 8%; }}
-.claude {{ background: rgba(127,127,127,.08); margin-right: 4%; }}
+/* yours: the theme's own accent, only a shade, so it belongs to the theme */
+.user {{ background: {_rgba(accent, .10)}; border: 1px solid {_rgba(accent, .22)};
+         border-left: 3px solid {_rgba(accent, .75)}; margin-left: 10%; }}
+.user .who {{ color: {accent}; opacity: .95; }}
+.claude {{ background: rgba(127,127,127,.06); border-left: 3px solid rgba(127,127,127,.25);
+           margin-right: 6%; }}
 .who {{ font-weight: 700; font-size: 12px; opacity: .75; margin-bottom: 4px; letter-spacing: .03em; }}
 .who span {{ font-weight: 400; opacity: .7; margin-left: 6px; }}
 .body p {{ margin: .45em 0; }}

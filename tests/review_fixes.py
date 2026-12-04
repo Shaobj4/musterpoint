@@ -269,7 +269,7 @@ d.commit()
 d.close()
 assert cnt() == 0
 search.update(ss)
-assert cnt() == n and cnt("select sum(output) from usage") == u and cnt("PRAGMA user_version") == 4
+assert cnt() == n and cnt("select sum(output) from usage") == u and cnt("PRAGMA user_version") == 5
 d = search.connect()
 d.execute("PRAGMA user_version = 2")
 d.commit()

@@ -2404,7 +2404,7 @@ def entries(lines, known=None):
                         elif known is not None and x.get("tool_use_id") in known:
                             out.append({"role": "result", "id": x["tool_use_id"], "ts": ts,
                                         "text": str(r or "")[:1500]})
-        elif isinstance(c, list):
+        elif e.get("type") == "assistant" and isinstance(c, list):   # not "api-request" copies
             for x in c:
                 if not isinstance(x, dict):
                     continue

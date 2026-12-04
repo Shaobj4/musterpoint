@@ -49,7 +49,7 @@ def current(s):
             e = json.loads(raw)
         except ValueError:
             continue
-        if not isinstance(e, dict) or e.get("isSidechain"):
+        if not isinstance(e, dict) or e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
             continue
         cwd = e.get("cwd") or cwd
         if core._prompt_text(e):

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.3
+
+- **Reader and chat**: newer versions of Claude Code also save a copy of each request they send. Those
+  copies were shown as if Claude had written them: notes like "system-reminder" and "/remote-control",
+  your own messages labelled "Claude", and replies shown twice. Only the real messages show now, and
+  search reads them once (the search index is rebuilt once to drop the copies).
+- **You and Claude look different**: your messages take a soft shade of the theme's own colour, with a
+  coloured edge and name; Claude's are a quiet grey.
+- **Details panel**: when you make it narrower, it wraps (buttons move to a second line) instead of
+  being cut off, and it can't be made narrower than what still fits.
+
 ## 0.9.2
 
 - **Families in the list**: a session's earlier parts (part 1 before a handover, the original of a

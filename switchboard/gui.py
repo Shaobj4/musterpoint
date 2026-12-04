@@ -98,6 +98,26 @@ def _text_sort(col):
     return cmp
 
 
+class WrapBox(Gtk.FlowBox):
+    """A row that wraps onto more lines when there isn't room, used like a Gtk.Box."""
+
+    def __init__(self, **kw):
+        super().__init__(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False,
+                         column_spacing=6, row_spacing=6, max_children_per_line=12, **kw)
+
+    def pack_start(self, w, *_a):
+        self.add(w)
+        w.get_parent().set_can_focus(False)          # the button inside takes the focus
+
+    def reorder_child(self, child, pos):
+        w = child.get_child() if isinstance(child, Gtk.FlowBoxChild) else child
+        holder = w.get_parent()
+        holder.remove(w)
+        self.remove(holder)
+        self.insert(w, pos)
+        w.get_parent().set_can_focus(False)
+
+
 def _esc(t):
     return GLib.markup_escape_text(t or "")
 
@@ -191,7 +211,7 @@ class Sessions(Gtk.Window):
         self.vpane.pack1(self.hpane, True, False)
         self.vpane.pack2(self.build_log(), False, True)
         self.hpane.pack1(self.build_left(), True, False)
-        self.hpane.pack2(self.build_details(), False, True)
+        self.hpane.pack2(self.build_details(), False, False)   # never narrower than its contents
         root.pack_start(self.vpane, True, True, 0)
         self._side_set = False
         self.hpane.connect("size-allocate", self.on_hpane_alloc)
@@ -1632,7 +1652,7 @@ class Sessions(Gtk.Window):
         self.d_title.get_style_context().add_class("sb-title")
         box.pack_start(self.d_title, False, False, 0)
 
-        self.d_pills = Gtk.Box(spacing=6)
+        self.d_pills = WrapBox()                       # wraps onto a second line when narrow
         box.pack_start(self.d_pills, False, False, 0)
 
         self.d_family = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1672,8 +1692,8 @@ class Sessions(Gtk.Window):
             box.pack_start(v, False, False, 0)
             self.d_prompts.append((k, v))
 
-        acts = Gtk.Box(spacing=6, margin_top=6)
-        acts2 = Gtk.Box(spacing=6)                   # two rows, so a narrow panel isn't cut off
+        acts = WrapBox(margin_top=6)                  # buttons wrap when the panel is narrow
+        acts2 = WrapBox()
         self.d_open = self._btn("Open", "media-playback-start-symbolic", "", self.on_open,
                                 "suggested-action")
         acts.pack_start(self.d_open, False, False, 0)
