@@ -252,6 +252,80 @@ def search(q, limit=600):
     return out
 
 
+def search_any(terms, extra=None, limit=60):
+    """Sessions that mention MANY of these terms (any of them may be missing), best first.
+    extra: {session id: more text to look in, e.g. its summary}. Returns
+    [(session id, terms found, snippet)]."""
+    found, snips = {}, {}
+    try:
+        db = reader()
+    except sqlite3.Error:
+        db = None
+    def phrase(t):                                    # the words together, in this order
+        words = re.findall(r"[\w'’-]+", t)
+        return '"' + " ".join(w.replace('"', "") for w in words) + '"' if words else ""
+    for t in terms:
+        words = re.findall(r"[\w'’]+", t)
+        # "graphene os" may be written "grapheneos" or "graphene-os": try each way
+        ways = [phrase(t)] + (['"' + "".join(words) + '"'] if 1 < len(words) <= 3 else [])
+        if db is None or not ways[0]:
+            continue
+        for q in ways:
+            try:
+                rows = db.execute("SELECT sid, count(*) FROM msgs WHERE msgs MATCH ? GROUP BY sid", (q,)).fetchall()
+            except sqlite3.Error:
+                continue
+            for sid, n in rows:
+                found.setdefault(sid, {})[t] = found.get(sid, {}).get(t, 0) + n
+    for sid, text in (extra or {}).items():
+        low = text.lower()
+        for t in terms:
+            if t in low:
+                found.setdefault(sid, {})[t] = found.get(sid, {}).get(t, 0) + 3   # a summary counts more
+    import math
+    # A word found in few sessions says much more than one found in most of them
+    n_all = max(1, len(set(extra or {}) | set(found)))
+    if db is not None:
+        try:
+            n_all = max(n_all, db.execute("SELECT count(*) FROM files").fetchone()[0])
+        except sqlite3.Error:
+            pass
+    df = {}
+    for hits in found.values():
+        for t in hits:
+            df[t] = df.get(t, 0) + 1
+    weight = {t: math.log(1 + n_all / d) for t, d in df.items()}
+    # A huge conversation contains nearly every word somewhere: count a word found a few times
+    # in a short one for more than the same in a very long one (as search engines do, "BM25")
+    size = {}
+    if db is not None:
+        try:
+            size = dict(db.execute("SELECT sid, count(*) FROM msgs GROUP BY sid"))
+        except sqlite3.Error:
+            pass
+    avg = (sum(size.values()) / len(size)) if size else 1
+
+    def part(sid, n):
+        norm = 1.2 * (0.25 + 0.75 * size.get(sid, avg) / avg)
+        return n * 2.2 / (n + norm)
+    score = {sid: sum(weight[t] * part(sid, n) for t, n in hits.items()) for sid, hits in found.items()}
+    best = sorted(score, key=lambda k: -score[k])[:limit]
+    for sid in best:                                  # a piece of text with the commonest term found
+        if db is None:
+            break
+        t = max(found[sid], key=lambda k: found[sid][k])
+        try:
+            best_t = max(found[sid], key=lambda k: weight.get(k, 0))     # the most telling word
+            r = db.execute("SELECT snippet(msgs, 3, '«', '»', '…', 14) FROM msgs WHERE msgs MATCH ? AND sid=? "
+                           "ORDER BY rank LIMIT 1", (phrase(best_t), sid)).fetchone()
+            snips[sid] = " ".join(r[0].split()) if r else ""
+        except sqlite3.Error:
+            snips[sid] = ""
+    if db is not None:
+        db.close()
+    return [(sid, sorted(found[sid], key=lambda k: -weight.get(k, 0)), snips.get(sid, "")) for sid in best]
+
+
 def usage_by_day(days=30):
     if not os.path.exists(DB):
         return []

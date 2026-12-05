@@ -49,7 +49,8 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 - **Every session in one list**, from every tool, with a badge for each: status (working, needs you,
   open, on your phone), folder, last active, size and model. Sort, search, group, favourite, rename,
   archive. Very short sessions are hidden until you ask.
-- **Search inside every conversation**, with the matching line highlighted.
+- **Search inside every conversation**, with the matching line highlighted, or **describe it** in your
+  own words and let your local model work out what to look for.
 - **Read** any conversation as a chat without opening it, with tool steps folded away; export it as
   Markdown. **Chat view**: follow an open session live, see what it is doing right now, and preview the
   files it made.

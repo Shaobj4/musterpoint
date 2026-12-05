@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.5
+
+- **Search by describing it**: press "Describe it" beside the search box, write what you remember in
+  your own words ("the one where we fixed the sound in a PlayStation game"), and press Enter. Your
+  local model widens it into the words such a conversation would contain, other spellings included,
+  and the sessions that match the most telling of them come first. Without a local model, your own
+  important words are used.
+- **Summaries are kept**: selecting a session no longer makes its summary again. When it has moved on
+  since, an "Update summary" button appears; nothing else asks the model. New sessions are still
+  summarised once. Settings has "Update old summaries by themselves" if you want the old behaviour.
+
 ## 0.9.4
 
 - **Pause all** (menu): closes every open Claude session cleanly and leaves the computer on. A bar at

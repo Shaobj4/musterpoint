@@ -174,10 +174,18 @@ class Sessions(Gtk.Window):
         self.inside.set_tooltip_text("Search everything you and Claude wrote, not just titles")
         self.inside.set_active(True)
         self.inside.connect("toggled", lambda *_: self.on_search())
+        self.gist = Gtk.ToggleButton(label="Describe it")
+        self.gist.set_tooltip_text("Write what you remember in your own words, then press Enter: your "
+                                   "local model widens it into the words such a conversation would contain")
+        self.gist.connect("toggled", lambda b: self.on_gist_mode())
+        self.search.connect("activate", lambda *_: self.gist.get_active() and self.run_gist())
         self.index_lbl = Gtk.Label()
         self.index_lbl.get_style_context().add_class("sb-dim")
+        self.index_lbl.set_line_wrap(True)
+        self.index_lbl.set_max_width_chars(60)
         sbox = Gtk.Box(spacing=12)
         sbox.pack_start(self.search, True, True, 0)
+        sbox.pack_start(self.gist, False, False, 0)
         sbox.pack_start(self.inside, False, False, 0)
         sbox.pack_start(self.index_lbl, False, False, 0)
         self.searchbar = Gtk.SearchBar()
@@ -523,8 +531,13 @@ class Sessions(Gtk.Window):
                                lambda b: self.side.set_visible(b.get_active()))
         self.show_log = check("Show activity log", self.ui.get("log", True),
                               lambda b: self.logbox.set_visible(b.get_active()))
-        self.auto_sum = check("Summarise automatically (local model)", self.ui.get("autosum", True),
-                              None, "When you select a session whose summary is missing or old")
+        self.auto_sum = check("Summarise new sessions automatically (local model)", self.ui.get("autosum", True),
+                              None, "When you select a session that has no summary yet. An old summary is "
+                              "kept; press Update summary to make a new one")
+        self.auto_update = check("Update old summaries by themselves", update_by_itself(),
+                                 lambda b: update_state(lambda st: st.__setitem__(
+                                     "auto_update_summaries", b.get_active())),
+                                 "Off: a summary is only made again when you press Update summary")
         alerts = [check(label, st["alerts"].get(key, True),
                         lambda b, k=key: update_state(
                             lambda st: st["alerts"].__setitem__(k, b.get_active())))
@@ -538,6 +551,7 @@ class Sessions(Gtk.Window):
                                 "It compares the handover with the whole conversation and adds what "
                                 "is missing, before part 2 opens. Uses some of your Claude allowance")
         self.toggles = [self.check_hand, self.open_chat, self.show_small, self.show_side, self.show_log, self.auto_sum,
+                        self.auto_update,
                         self.cpu_model] + alerts
 
     def menu_items(self):
@@ -1926,7 +1940,13 @@ class Sessions(Gtk.Window):
         self.rebuild_nav()
 
     def time_sort(self, model, a, b, _d):
-        """Last active: newest first, and in Grouped, a family stays together under its newest part."""
+        """Last active: newest first, and in Grouped, a family stays together under its newest part.
+        While searching by description, the best matches come first."""
+        rank = getattr(self, "_gist_rank", {}) if self.hits and self.gist.get_active() else {}
+        if rank:
+            x, y = rank.get(model[a][C_ID], 999), rank.get(model[b][C_ID], 999)
+            return (y > x) - (y < x)                  # the list is shown newest (highest) first
+
         def key(it):
             t = model[it][C_MTIME]
             f = getattr(self, "_fam", {}).get(model[it][C_ID]) if self.fam_mode() != "off" else None
@@ -2010,8 +2030,10 @@ class Sessions(Gtk.Window):
             n, snip = hit
             snip = self._snippet_markup(snip, 220)
             star = "⭐ " if s.get("fav") else ""
-            return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{n} match"
-                    f"{'es' if n != 1 else ''}</span></small>\n<small>{snip}</small>")
+            what = (f"{n} of the words" if self.gist.get_active() else
+                    f"{n} match{'es' if n != 1 else ''}")
+            return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{what}</span></small>"
+                    f"\n<small>{snip}</small>")
         f = getattr(self, "_fam", {}).get(s["id"]) if self.fam_mode() != "off" else None
         if f and not f[1]:                            # an earlier part, under its newest one
             return "    ↳ " + self.earlier_markup(self._plain_title(s))
@@ -2308,6 +2330,8 @@ class Sessions(Gtk.Window):
         f = getattr(self, "_fam", {}).get(s["id"])
         if f and not f[1] and self.fam_mode() == "hide" and not q and s["id"] not in self.live:
             return False                              # an earlier part: its newest part stands for it
+        if q and self.gist.get_active():               # describing: nothing filters until you press Enter
+            return self.hits is None or s["id"] in self.hits
         if q:
             hay = f"{s['title']} {s['cwd']} {s.get('first_prompt', '')}".lower()
             if all(w in hay for w in q.split()):
@@ -2317,8 +2341,60 @@ class Sessions(Gtk.Window):
 
     # ---- search inside conversations ------------------------------------------------
 
+    def on_gist_mode(self):
+        on = self.gist.get_active()
+        self.search.set_placeholder_text("Describe what you were doing, in your own words, then press Enter…"
+                                         if on else "Search every conversation…")
+        self.inside.set_sensitive(not on)
+        self._gist_terms = None
+        self.on_search()
+
+    def run_gist(self):
+        """Search by the gist: your description, widened by the local model, matched against
+        every conversation and summary."""
+        q = self.search.get_text().strip()
+        if len(q) < 3:
+            return
+        self._search_no = no = getattr(self, "_search_no", 0) + 1
+        self.index_lbl.set_markup("<small>Asking your local model what such a conversation would contain…</small>")
+        from . import search as srch
+        extra = {}
+        for s in self.sessions:                       # titles and summaries count too
+            rec = cached_summary(s)[0]
+            sm = rec["summary"] if rec else {}
+            extra[s["id"]] = " ".join([s["title"], sm.get("about", "")] + list(sm.get("done") or [])
+                                      + list(sm.get("outstanding") or []))
+
+        def work():
+            try:
+                terms, how = gist_terms(q)
+                found = srch.search_any(terms, extra)
+            except Exception as e:
+                terms, how, found = [], f"couldn't search: {e}", []
+            GLib.idle_add(lambda: (no == self._search_no and self._gist_found(terms, how, found), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gist_found(self, terms, how, found):
+        self._gist_terms = terms
+        top = found[:30]
+        self.hits = {sid: (len(t), snip) for sid, t, snip in top}
+        self._gist_rank = {sid: n for n, (sid, _t, _s) in enumerate(top)}
+        self.index_lbl.set_markup(f"<small>{len(top)} session{'s' if len(top) != 1 else ''}, best first. "
+                                  f"Looked for {_esc(', '.join(terms[:14]))}{'…' if len(terms) > 14 else ''} "
+                                  f"({_esc(how)})</small>")
+        self._restyle_hits()
+        self.filter.refilter()
+        self.sort.set_sort_column_id(C_MTIME, Gtk.SortType.DESCENDING)
+
     def on_search(self):
         q = self.search.get_text().strip()
+        if self.gist.get_active():                    # describing: only on Enter (it asks the model)
+            if not q:
+                self.hits, self._gist_rank = None, {}
+                self.index_lbl.set_text("")
+                self._restyle_hits()
+                self.filter.refilter()
+            return
         if getattr(self, "_search_timer", None):
             GLib.source_remove(self._search_timer)
             self._search_timer = None
@@ -2502,7 +2578,7 @@ class Sessions(Gtk.Window):
             busy = self._sum_running and getattr(self, "_sum_doing", None) == s["id"]
             self.render_summary(s, busy=busy)
             rec, stale = cached_summary(s)
-            if needs_summary(s) and self.auto_sum.get_active() and not busy \
+            if missing_summary(s) and self.auto_sum.get_active() and not busy \
                     and time.time() - getattr(self, "_no_model", 0) > 600:
                 self.request_summary(s["id"])
 
@@ -2568,9 +2644,11 @@ class Sessions(Gtk.Window):
             fl.set_line_wrap(True)
             fl.set_max_width_chars(28)
             foot.pack_start(fl, True, True, 0)
-            foot.pack_end(self._btn("Again", "view-refresh-symbolic", "Summarise again now",
-                                    lambda: self.request_summary(s["id"], now=True)),
-                          False, False, 0)
+            if stale:                                 # only when there is something new to read
+                foot.pack_end(self._btn("Update summary", "view-refresh-symbolic",
+                                        "Your local model reads what has happened since",
+                                        lambda: self.request_summary(s["id"], now=True)),
+                              False, False, 0)
             self.d_sum.pack_start(foot, False, False, 0)
         else:
             if error:

@@ -142,8 +142,8 @@ class Watcher:
             return
         if time.time() - self.last_summary_try.get(sid, 0) < MIN_GAP_PER_SESSION:
             return
-        if not needs_summary(s):
-            return
+        if not (needs_summary(s) if update_by_itself() else missing_summary(s)):
+            return                                   # an old summary is kept unless you ask
         self.queued.add(sid)
         self.jobs.put(sid)
 
@@ -156,7 +156,7 @@ class Watcher:
                 self.refresh_sessions(force=True)
                 s = self.by_id.get(sid)
                 self.last_summary_try[sid] = time.time()
-                if s and needs_summary(s):
+                if s and (needs_summary(s) if update_by_itself() else missing_summary(s)):
                     ok, rec = summarise(s)
                     print(time.strftime("%H:%M:%S"), "summary", s["title"][:50],
                           "ok" if ok else rec, flush=True)

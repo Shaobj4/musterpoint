@@ -2198,6 +2198,66 @@ def _summary_rec(sid):
     return dict(rec, summary=summary) if summary is not None else None
 
 
+STOP = set("""a an and are as at be but by can did do does for from had has have how i if in into is it its
+just me my of on or our so that the their them then there these they this to was we were what when where which
+while who why will with you your about after again all also any because been being before both could each few
+get got had him his how i'd i'm into like made make many more most much must need now off once only other out over
+own same she should some such than thing things too under until very want way well what's which while would yes
+one where we were was doing did session chat remember thinking time stuff something""".split())
+
+
+def gist_terms(text, timeout=120):
+    """Words and short phrases a conversation about this would contain, from your own description.
+    Asks your local model; without one, uses the description's own important words.
+    Returns (terms, how they were found)."""
+    import urllib.request
+    own = [w for w in re.findall(r"[\w'’-]+", text.lower()) if len(w) > 2 and w not in STOP]
+    url, model = ensure_llm()
+    if not url:
+        return own[:15], "your own words (no local model to widen them)"
+    body = {"messages": [
+        {"role": "system", "content": "Someone half-remembers a past conversation with an AI coding assistant "
+                                      "and describes it in their own words. List 12 to 20 search terms that such "
+                                      "a conversation would really contain: the important words they used, "
+                                      "other words for the same things, likely technical names, programs, file "
+                                      "types and commands, and other spellings (joined, hyphenated, short forms). Single words or "
+                                      "two-word phrases, lowercase. JSON: "
+                                      "{\"terms\": [...]}"},
+        {"role": "user", "content": text[:1500]}],
+        "temperature": 0.2, "max_tokens": 300, **({"model": LLM_MODEL} if LLM_MODEL else {}),
+        "response_format": {"type": "json_schema", "json_schema": {"name": "terms", "schema": {
+            "type": "object", "properties": {"terms": {"type": "array", "items": {"type": "string"}}},
+            "required": ["terms"]}}}}
+    req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(json.load(r)["choices"][0]["message"]["content"])
+        got = [str(t).strip().lower() for t in d.get("terms", []) if isinstance(t, str) and t.strip()]
+    except Exception:
+        return own[:15], "your own words (the local model didn't answer)"
+    if url == OWN_URL:
+        open(OWN_USED, "w").close()
+    seen, out = set(), []
+    for t in own + got:                              # your own words first, then the model's
+        t = " ".join(re.findall(r"[\w'’-]+", t))[:40]
+        if t and t not in seen and t not in STOP:
+            seen.add(t)
+            out.append(t)
+    return out[:24], "your words, widened by your local model"
+
+
+def missing_summary(s):
+    """No summary yet (or one from before topic groups): worth making without being asked."""
+    rec, _stale = cached_summary(s)
+    return not (rec and rec["summary"].get("group"))
+
+
+def update_by_itself():
+    """Your setting: should old summaries be made again by themselves when a session moves on?"""
+    return bool(load_state().get("auto_update_summaries", False))
+
+
 def needs_summary(s):
     """True if a session has no summary, has grown since, or its summary predates
     topic groups (so it was never sorted)."""
