@@ -13,6 +13,8 @@ from gi.repository import Gtk
 # 1 a session that closes while the text goes in never gets Enter
 calls = []
 h.core._input_box = lambda t: "hello"
+h.core._box_empty = lambda p: True                  # a pretend terminal only: never a real one
+h.core._owns = lambda pane, pid: True
 h.core._screen = lambda p: "hello"
 h.core.live_sessions = lambda: {}                   # it has gone
 
