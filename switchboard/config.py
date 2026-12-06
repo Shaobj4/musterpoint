@@ -48,6 +48,9 @@ DEFAULTS = {
     "archive_dir": "",
     # Claude Code's program, when it isn't on the PATH (the installer fills this in).
     "claude_bin": "",
+    # Search by meaning: the small model's file (downloaded on first use) and the port it runs on.
+    "meaning_model": "",
+    "meaning_port": 8094,
     # Open sessions with Remote Control on, so they appear in the Claude app on your phone.
     "remote_control": True,
     # Optional Markdown checklist file: "send to my to-do list" adds "- [ ] item".

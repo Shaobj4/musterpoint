@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.6
+
+- **Search by meaning**: "Describe it" now uses a small search model (nomic-embed-text, 146 MB, downloaded
+  when you first use it and checked against its published fingerprint). It finds conversations that
+  mean the same as your description even when they use different words. It runs on the processor only,
+  starts when you search and stops after 10 idle minutes. Every session is read once,
+  in the background, a little at a time and at low priority; a search reads only the newest
+  sessions. Results blend meaning with your own words, so a telling word in a small part of a long
+  session still counts. Untick "Search model" to use the word search instead.
+
 ## 0.9.5
 
 - **Search by describing it**: press "Describe it" beside the search box, write what you remember in

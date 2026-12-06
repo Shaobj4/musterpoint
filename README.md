@@ -50,7 +50,7 @@ The tools Switchboard can't type into yet are read from their own files, so noth
   open, on your phone), folder, last active, size and model. Sort, search, group, favourite, rename,
   archive. Very short sessions are hidden until you ask.
 - **Search inside every conversation**, with the matching line highlighted, or **describe it** in your
-  own words and let your local model work out what to look for.
+  own words: a small search model finds the conversations that mean the same, whatever words they used.
 - **Read** any conversation as a chat without opening it, with tool steps folded away; export it as
   Markdown. **Chat view**: follow an open session live, see what it is doing right now, and preview the
   files it made.

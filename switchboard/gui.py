@@ -179,6 +179,13 @@ class Sessions(Gtk.Window):
                                    "local model widens it into the words such a conversation would contain")
         self.gist.connect("toggled", lambda b: self.on_gist_mode())
         self.search.connect("activate", lambda *_: self.gist.get_active() and self.run_gist())
+        self.gist_ai = Gtk.CheckButton(label="Search model")
+        self.gist_ai.set_tooltip_text("Ticked: a small model finds conversations that MEAN the same as your "
+                                      "description, whatever words they used (uses the processor for a moment). "
+                                      "Not ticked: your local model suggests words to look for.")
+        self.gist_ai.set_active(self.ui.get("gist_ai", True))
+        self.gist_ai.set_no_show_all(True)
+        self.gist_ai.connect("toggled", lambda b: (self.ui.__setitem__("gist_ai", b.get_active()), self.save_ui()))
         self.index_lbl = Gtk.Label()
         self.index_lbl.get_style_context().add_class("sb-dim")
         self.index_lbl.set_line_wrap(True)
@@ -186,6 +193,7 @@ class Sessions(Gtk.Window):
         sbox = Gtk.Box(spacing=12)
         sbox.pack_start(self.search, True, True, 0)
         sbox.pack_start(self.gist, False, False, 0)
+        sbox.pack_start(self.gist_ai, False, False, 0)
         sbox.pack_start(self.inside, False, False, 0)
         sbox.pack_start(self.index_lbl, False, False, 0)
         self.searchbar = Gtk.SearchBar()
@@ -1816,6 +1824,8 @@ class Sessions(Gtk.Window):
                 "lost, and restoring finishes it.\n\nQuit anyway?", "Quit", True):
             return True
         self.save_ui()
+        from . import meaning
+        meaning.stop()                                # the search model goes with the window
         return False
 
     def on_new(self, folder=None):
@@ -2030,7 +2040,8 @@ class Sessions(Gtk.Window):
             n, snip = hit
             snip = self._snippet_markup(snip, 220)
             star = "⭐ " if s.get("fav") else ""
-            what = (f"{n} of the words" if self.gist.get_active() else
+            what = (f"{n}% match" if self.gist.get_active() and self.gist_ai.get_active() else
+                    f"{n} of the words" if self.gist.get_active() else
                     f"{n} match{'es' if n != 1 else ''}")
             return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{what}</span></small>"
                     f"\n<small>{snip}</small>")
@@ -2163,6 +2174,8 @@ class Sessions(Gtk.Window):
         self.check_summaries()
         if getattr(self, "_ticks", 0) % 12 == 11:     # about once a minute
             self.refresh_grown()
+            from . import meaning
+            meaning.stop(only_if_idle=True)           # the search model: 10 minutes unused
         if note_lost(getattr(self, "_prev_live", {}), live):
             self.say("⚠ several sessions closed at the same moment: see the bar at the top.")
             self.update_summary()
@@ -2346,24 +2359,31 @@ class Sessions(Gtk.Window):
         self.search.set_placeholder_text("Describe what you were doing, in your own words, then press Enter…"
                                          if on else "Search every conversation…")
         self.inside.set_sensitive(not on)
+        self.gist_ai.set_visible(on)
         self._gist_terms = None
         self.on_search()
 
     def run_gist(self):
-        """Search by the gist: your description, widened by the local model, matched against
-        every conversation and summary."""
+        """Search by the gist: by meaning with the search model, or with your description widened into
+        words by the local model."""
         q = self.search.get_text().strip()
         if len(q) < 3:
             return
+        if self.gist_ai.get_active():
+            from . import meaning
+            bad = meaning.missing()
+            if bad and "downloaded" in bad and self.confirm(
+                    "Search by meaning uses a small model (146 MB, nomic-embed-text). Download it now?\n\n"
+                    "<small>It is checked against its published fingerprint, runs on the processor only, "
+                    "and nothing you search for leaves this computer.</small>", "Download"):
+                return self.get_meaning_model()
+            if not bad:
+                return self.run_meaning(q)
+            self.say(f"🔎 search by meaning isn't available: {bad}. Using words instead.")
         self._search_no = no = getattr(self, "_search_no", 0) + 1
         self.index_lbl.set_markup("<small>Asking your local model what such a conversation would contain…</small>")
         from . import search as srch
-        extra = {}
-        for s in self.sessions:                       # titles and summaries count too
-            rec = cached_summary(s)[0]
-            sm = rec["summary"] if rec else {}
-            extra[s["id"]] = " ".join([s["title"], sm.get("about", "")] + list(sm.get("done") or [])
-                                      + list(sm.get("outstanding") or []))
+        extra = self._search_extra()
 
         def work():
             try:
@@ -2373,6 +2393,66 @@ class Sessions(Gtk.Window):
                 terms, how, found = [], f"couldn't search: {e}", []
             GLib.idle_add(lambda: (no == self._search_no and self._gist_found(terms, how, found), False)[1])
         threading.Thread(target=work, daemon=True).start()
+
+    def _search_extra(self):
+        """Titles and summaries, which count in a search too."""
+        extra = {}
+        for s in self.sessions:
+            rec = cached_summary(s)[0]
+            sm = rec["summary"] if rec else {}
+            extra[s["id"]] = " ".join([s["title"], sm.get("about", "")] + list(sm.get("done") or [])
+                                      + list(sm.get("outstanding") or []))
+        return extra
+
+    def get_meaning_model(self):
+        from . import meaning
+        self.index_lbl.set_markup("<small>Downloading the search model…</small>")
+
+        def work():
+            bad = meaning.download(lambda f: GLib.idle_add(
+                self.index_lbl.set_markup, f"<small>Downloading the search model… {f:.0%}</small>"))
+            GLib.idle_add(lambda: (self.say(f"❌ {bad}") if bad else (self.say("🔎 search model ready"),
+                                                                      self.run_gist()), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_meaning(self, q):
+        """By meaning: bring the numbers up to date (only what changed), then find the closest."""
+        from . import meaning
+        self._search_no = no = getattr(self, "_search_no", 0) + 1
+        self.index_lbl.set_markup("<small>Starting the search model…</small>")
+        sessions = list(self.sessions)
+        extra = self._search_extra()
+
+        def note(text):
+            GLib.idle_add(lambda: (no == self._search_no and self.index_lbl.set_markup(f"<small>{text}</small>"), False)[1])
+
+        def work():
+            try:
+                bad = meaning.ensure()
+                if bad:
+                    raise RuntimeError(bad)
+                # a few of the newest now; the background helper reads the rest when the computer is quiet
+                meaning.refresh(sessions, lambda a, b: note(f"Reading the newest sessions: {a} of {b}"), most=15)
+                left = meaning.waiting(sessions)
+                found = meaning.find_both(q, extra)
+            except Exception as e:
+                GLib.idle_add(lambda: (self.say(f"❌ search by meaning: {e}"), False)[1])
+                note(f"Search by meaning didn't work: {_esc(str(e))[:120]}")
+                return
+            GLib.idle_add(lambda: (no == self._search_no and self._meaning_found(found, left), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _meaning_found(self, found, left=0):
+        top = found[:30]
+        self.hits = {sid: (close, piece if "«" in piece else "«" + " ".join(piece.split())[:200] + "»")
+                     for sid, close, piece in top}
+        self._gist_rank = {sid: n for n, (sid, _c, _p) in enumerate(top)}
+        self.index_lbl.set_markup(f"<small>{len(top)} session{'s' if len(top) != 1 else ''}, closest in meaning "
+                                  "first (search model)" + (f". {left} older session{'s are' if left != 1 else ' is'} "
+                                  "still being read in the background" if left else "") + "</small>")
+        self._restyle_hits()
+        self.filter.refilter()
+        self.sort.set_sort_column_id(C_MTIME, Gtk.SortType.DESCENDING)
 
     def _gist_found(self, terms, how, found):
         self._gist_terms = terms

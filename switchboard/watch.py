@@ -179,6 +179,18 @@ class Watcher:
             if s["mtime"] >= cutoff and self.jobs.qsize() < 2:
                 self.want_summary(s["id"])
 
+    def read_for_search(self):
+        from . import meaning
+        try:
+            if meaning.ensure():
+                return
+            n = meaning.refresh(self.sessions, most=40)       # a little at a time, at low priority
+            print(time.strftime("%H:%M:%S"), "search model read", n, "sessions", flush=True)
+        except Exception as e:
+            print(time.strftime("%H:%M:%S"), "search model reading failed:", e, flush=True)
+        finally:
+            self.reading = False
+
     def look_family(self):
         from . import family
         try:
@@ -275,6 +287,12 @@ class Watcher:
                         self.looking = True
                         threading.Thread(target=self.look_family, daemon=True).start()
                 if n % 15 == 0:                     # every 30 s
+                    from . import meaning
+                    if n % 300 == 15 and not getattr(self, "reading", False) and not gpu_busy() \
+                            and not meaning.missing() and meaning.waiting(self.sessions):
+                        self.reading = True           # every 10 minutes: the search model reads what is new
+                        threading.Thread(target=self.read_for_search, daemon=True).start()
+                    meaning.stop(only_if_idle=True)
                     if stop_own_llm_if_idle():
                         print(time.strftime("%H:%M:%S"), "stopped the idle model copy", flush=True)
                     self.refresh_sessions()

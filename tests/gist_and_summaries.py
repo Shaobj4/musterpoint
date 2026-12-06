@@ -93,6 +93,7 @@ def check2(fresh):
     wt.want_summary(s["id"])
     assert not wt.jobs.empty()
     # describing in the window: nothing filters while typing; Enter asks and ranks
+    w.gist_ai.set_active(False)                   # this test is about the word search
     w.gist.set_active(True)
     w.search_btn.set_active(True)
     w.search.set_text("sorting the holiday photos")
