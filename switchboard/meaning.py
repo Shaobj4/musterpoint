@@ -43,6 +43,10 @@ def program():
 
 def missing():
     """Why search by meaning can't run here, or ""."""
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        return "it needs Python's numpy (on Debian, Ubuntu or Mint: sudo apt install python3-numpy)"
     if not program():
         return "it needs llama.cpp's llama-server (set \"own_server_bin\" in the settings)"
     if not os.path.isfile(MODEL):

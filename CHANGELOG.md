@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.7
+
+- Search by meaning says so, and uses the word search, when Python's numpy isn't installed (found by
+  the tests on GitHub). The README lists what it needs.
+
 ## 0.9.6
 
 - **Search by meaning**: "Describe it" now uses a small search model (nomic-embed-text, 146 MB, downloaded

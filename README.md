@@ -112,6 +112,8 @@ The tools Switchboard can't type into yet are read from their own files, so noth
   Codex, OpenCode, Goose, Qwen Code, Crush or Aider. It finds the chats of every one you use.
 - Optional: a local model server for summaries, the Needs-you list and the digest
   (see below). Everything else works without one.
+- Optional, for search by meaning: llama.cpp's `llama-server` and Python's numpy (`python3-numpy`). The
+  small search model itself is downloaded the first time you use it.
 
 ## Install
 
