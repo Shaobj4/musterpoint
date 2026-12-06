@@ -91,7 +91,7 @@ def a():
     pump()
     e = hs()[s["id"]]
     assert e["phase"] == "queued" and not asked, e
-    assert w.hand_box.get_visible() and "as soon as it is free (it is working)" in texts()[0], texts()
+    assert w.hand_box.get_visible() and "working right now" in texts()[0], texts()
     assert (
         any(
             "queued" in c.get_child().get_text() if not hasattr(c, "get_text") else "queued" in c.get_text()
@@ -112,7 +112,8 @@ def a():
     )
     live[s["id"]]["status"] = "waiting"
     tick()
-    assert "answer it first" in texts()[0] and not asked
+    assert "answer it there" in texts()[0] and not asked
+    assert "asking you something" not in "".join(t for t, _b in [w.queued_row(s["id"], hs()[s["id"]], "x", mk("busy"), None)])
     live[s["id"]]["status"] = "idle"
     answer[0] = (False, "its input box isn't empty; nothing typed")
     tick()
@@ -120,6 +121,31 @@ def a():
         asked,
         texts(),
     )
+    # our own request typed but not sent: offer Send it now / Clear it, and don't retry meanwhile
+    answer[0] = (False, h.UNSENT)
+    h.ours_in_box = lambda pane: True
+    w.hand_note(s["id"], why="")
+    tick()
+    rows = w.hand_rows(live)
+    assert len(asked) == 2 and "wasn't sent" in rows[0][0], rows
+    assert [b for b, _f in rows[0][1]] == ["Send it now", "Clear it", "Stop"], rows
+    tick()
+    tick()
+    assert len(asked) == 2, "not typed again while it sits in the box"
+    h.send_unsent = lambda lv: (True, "sent")
+    dict(rows[0][1])["Send it now"]()
+    end = time.time() + 3
+    while hs()[s["id"]].get("phase") == "queued" and time.time() < end:
+        pump()
+        time.sleep(0.05)
+    assert hs()[s["id"]]["phase"] == "" and "writing its handover" in texts()[0], (hs(), texts())
+    # (put back: queued again, as if that Enter had never happened)
+    w.hand_note(s["id"], phase="queued", why="")
+    asked.pop()
+    asked.pop()
+    answer[0] = (False, "its input box isn't empty; nothing typed")
+    tick()
+    h.ours_in_box = lambda pane: False
     answer[0] = (True, "asked")
     tick()
     assert len(asked) == 2 and hs()[s["id"]]["phase"] == "" and "writing its handover" in texts()[0], texts()

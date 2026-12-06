@@ -1097,13 +1097,21 @@ def _screen(pane):
 
 def _input_box(text):
     """What is in the input box at the bottom of a Claude screen: from its last prompt sign
-    to the line below it."""
+    to the line below it. A long message shows only its last lines, under a rule such as
+    "─── ↑ 3 more ───", and its prompt sign has scrolled out of sight: then the box starts
+    below that rule."""
     lines = text.splitlines()
     at = [i for i, l in enumerate(lines) if l.startswith("❯")]
-    if not at:
+    more = [i for i, l in enumerate(lines) if l.startswith("─") and "↑" in l and "more" in l]
+    if more and (not at or more[-1] > at[-1]):
+        out = []
+        start = more[-1]
+    elif at:
+        out = [lines[at[-1]][1:]]
+        start = at[-1]
+    else:
         return ""
-    out = [lines[at[-1]][1:]]
-    for l in lines[at[-1] + 1:]:
+    for l in lines[start + 1:]:
         if l.startswith("─"):
             break
         out.append(l)
@@ -1119,6 +1127,8 @@ def _input_box_empty(text):
         return False
     i = idx[-1]
     below = lines[i + 1:i + 2]
+    if any(l.startswith("─") and "↑" in l and "more" in l for l in lines[i + 1:]):
+        return False                                  # a long message, its start out of sight
     return (len(lines) - i <= 6 and lines[i].replace("\xa0", " ").strip() == "❯"
             and bool(below) and below[0].startswith("─"))
 

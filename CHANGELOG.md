@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.9
+
+Reviewed by Big Pickle and DeepSeek (through OpenCode); every real finding fixed and tested.
+
+- **Hand over no longer gets stuck on a long request.** Claude Code now shows only the last lines of a
+  long message, under a line such as "↑ 3 more", and its prompt sign scrolls out of sight. Switchboard
+  took that box for empty, so it never pressed Enter and then waited for ever. It now reads that box,
+  and sends long messages as one paste. Tested on a real Claude screen, and shown to fail with the old code.
+- **The handover strip says what it is waiting for**: that the session is working (and for how long it
+  has waited), or asking you something, with **Ask now** and **Stop**. If its request is sitting unsent
+  in the session's box, it says so, with **Send it now** and **Clear it**.
+- **Show part 2 in the Claude app**: a tick box in the Hand over window (on by default) opens part 2
+  with Remote Control.
+- **Lists in the chat view and Files panel show as they do in Claude Code**: a list, heading or table
+  straight after a line of text no longer runs into one sentence, and lists nested by two spaces nest.
+- **Families stay together whatever you sort by** (status, name, folder, size or time), placed by their
+  newest part, or by status their most urgent part. A **▾/▸** beside the newest part folds its earlier
+  parts away or shows them; each family remembers. Also in the right-click menu.
+- **Also fixed after review**: a long box is never taken for empty (so nothing is typed after a draft),
+  the list sorts again once it has filled, Send it now and Clear it wait if the window is scrolled up,
+  lists nested three deep and code inside a list show properly, and folded earlier parts still show in
+  Archived.
+
 ## 0.9.8
 
 Reviewed by GPT, Gemini, DeepSeek and Big Pickle (through OpenCode); every finding fixed and tested.

@@ -60,7 +60,7 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 
 **See everything**
 - **Families**: a session's earlier parts (before a handover, or the original of a copy) sit just
-  under its newest part, smaller, or hidden if you prefer.
+  under its newest part, whatever you sort by. Click ▾ beside a title to fold them away, ▸ to show them.
 - **Every session in one list**, from every tool, with a badge for each: status (working, needs you,
   open, on your phone), folder, last active, size and model. Sort, search, group, favourite, rename,
   archive. Very short sessions are hidden until you ask.
@@ -78,7 +78,8 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 - **Needs you**: every question your sessions are waiting on, in one place. Answer, or press "I did it"
   and the session checks for proof (a fresh session can give a second opinion).
 - **Hand over and continue**: a full session writes everything down, and part 2 opens with the same
-  settings. If it is busy, Switchboard waits until it is free.
+  settings, in the Claude app too if you tick it. If it is busy, Switchboard waits until it is free and
+  says what it is waiting for.
 - **Pick up the next step** a session's last message names, after you say yes. Any command other than
   `claude` is typed into a terminal for you, never run.
 - **Next message** suggestions, **one message to many** sessions, and **voice input** (offline, with

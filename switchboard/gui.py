@@ -1593,8 +1593,10 @@ class Sessions(Gtk.Window):
         # Click a column header to sort by it; click again to reverse.
         self.sort = Gtk.TreeModelSort(model=self.filter)
         for c in (C_TITLE, C_DIR, C_STATUS):
-            self.sort.set_sort_func(c, self.status_sort if c == C_STATUS else _text_sort(c), None)
+            self.sort.set_sort_func(c, self.fam_sort(self.status_sort if c == C_STATUS else _text_sort(c)), None)
+        self._fam_time = self.fam_sort(self._time_only)
         self.sort.set_sort_func(C_MTIME, self.time_sort, None)
+        self.sort.set_sort_func(C_BYTES, self.fam_sort(self._bytes_sort), None)
         try:
             self.sort.set_sort_column_id(int(self.ui["col"]), Gtk.SortType(int(self.ui["order"])))
         except (KeyError, ValueError, TypeError):
@@ -1639,6 +1641,8 @@ class Sessions(Gtk.Window):
             col.set_min_width(width)
             col.set_expand(expand)
             col.sb_name = name
+            if name == "Session":
+                self.title_col = col
             if name == "Size":
                 self.size_col = col
                 self.name_size_col()
@@ -1772,6 +1776,8 @@ class Sessions(Gtk.Window):
         return b
 
     def save_ui(self):
+        if getattr(self, "_quiet_sort", False):
+            return
         col, order = self.sort.get_sort_column_id()
         ui = dict(self.ui)
         if col is not None and col >= 0:
@@ -1905,9 +1911,10 @@ class Sessions(Gtk.Window):
 
     # ---- families in the list ---------------------------------------------------------
 
-    FAM_MODES = [("group", "Grouped", "A session's earlier parts sit just under its newest part."),
-                 ("hide", "Grouped, earlier parts hidden", "Only the newest part shows, with how many came before. "
-                  "Search still finds them all."),
+    FAM_MODES = [("group", "Grouped", "A session's earlier parts sit just under its newest part, whatever "
+                  "you sort by. Click ▾ beside a title to fold them away."),
+                 ("hide", "Grouped, earlier parts folded away", "Only the newest part shows, with how many came "
+                  "before: click ▸ to see them. Search still finds them all."),
                  ("off", "Off", "Every session on its own, by time.")]
     FAM_LOOKS = [("small", "Smaller"), ("faded", "Smaller and faded"), ("italic", "Smaller, faded and italic")]
 
@@ -1918,11 +1925,14 @@ class Sessions(Gtk.Window):
         """{id: (family's newest time, is it the newest part, how many parts)} for sessions with
         known earlier or later parts. Each family's newest part leads it."""
         st, out = self._detail_state(), {}
+        self._head, self._root, self._members = {}, {}, {}
         by_root = {}
+        root_of = {}
         for s in self.sessions:
             up = family.ancestors(s["id"], st)
             root = up[-1] if up else s["id"]          # even if that oldest part has been binned
             by_root.setdefault(root, []).append(s)
+            root_of[s["id"]] = root
         for members in by_root.values():
             if len(members) < 2:
                 continue
@@ -1932,11 +1942,85 @@ class Sessions(Gtk.Window):
             head = max(ends, key=lambda x: x["mtime"])      # the latest part leads, even if an earlier one was reopened
             for m in members:
                 out[m["id"]] = (head["mtime"], m is head, len(members))
+                self._head[m["id"]] = head["id"]
+                self._root[m["id"]] = root_of[head["id"]]
+            self._members[head["id"]] = [m["id"] for m in members]
         self._fam = out
+
+    def fam_folded(self, sid):
+        """Are this family's earlier parts folded away? Your choice per family, else the setting."""
+        root = getattr(self, "_root", {}).get(sid)
+        if root is None:
+            return False
+        v = self.ui.get("fam_fold", {}).get(root)
+        return self.fam_mode() == "hide" if v is None else bool(v)
+
+    def fam_toggle(self, sid):
+        """Fold or unfold the family this session belongs to."""
+        root = getattr(self, "_root", {}).get(sid)
+        if root is None or self.fam_mode() == "off":
+            return
+        fold = dict(self.ui.get("fam_fold", {}))
+        fold[root] = not self.fam_folded(sid)
+        self.ui["fam_fold"] = {k: v for k, v in fold.items() if k in self._root.values()}
+        self.save_ui()
+        head = self._head.get(sid, sid)
+        self.restyle_families()
+        if fold[root] and sid != head:                # its part went out of sight: keep the family selected
+            self.go_to(head)
+
+    def fam_sort(self, base):
+        """A sort that keeps each family together: families are placed by their newest part
+        (by status: by their most urgent part), and inside a family the newest part comes
+        first, then the rest newest first, whichever way the column is sorted."""
+        def cmp(model, a, b, d):
+            if self.fam_mode() == "off":
+                return base(model, a, b, d)
+            ia, ib = model[a][C_ID], model[b][C_ID]
+            heads = getattr(self, "_head", {})
+            ha, hb = heads.get(ia, ia), heads.get(ib, ib)
+            down = self.sort.get_sort_column_id()[1] == Gtk.SortType.DESCENDING
+            if ha == hb and ia != ib:                 # one family: newest part, then newest first
+                ka = (ia == ha, model[a][C_MTIME])
+                kb = (ib == hb, model[b][C_MTIME])
+                r = (ka < kb) - (ka > kb)
+                return -r if down else r
+            ra, rb = self._family_rep(ha, base), self._family_rep(hb, base)
+            if ra is None or rb is None:
+                return base(model, a, b, d)
+            r = base(self.store, ra, rb, d)
+            if r == 0 and ha != hb:                   # level: never let two families mix
+                x, y = (self.store[ra][C_MTIME], ha), (self.store[rb][C_MTIME], hb)
+                r = (x > y) - (x < y)
+            return r
+        return cmp
+
+    def _family_rep(self, head, base):
+        """The store row that stands for a family when sorting (None: not in the list)."""
+        at = getattr(self, "_row_at", {})
+        ids = getattr(self, "_members", {}).get(head) or [head]
+        if base == self.status_sort and len(ids) > 1:
+            head = min(ids, key=lambda i: (self.status_rank(i), i != head))
+        if head not in at:
+            return None
+        try:
+            it = self.store.get_iter(Gtk.TreePath(at[head]))
+        except (ValueError, TypeError):
+            return None
+        return it if self.store[it][C_ID] == head else None
+
+    def _bytes_sort(self, model, a, b, _d):
+        x, y = model[a][C_BYTES], model[b][C_BYTES]
+        return (x > y) - (x < y)
+
+    def _time_only(self, model, a, b, _d):
+        x, y = model[a][C_MTIME], model[b][C_MTIME]
+        return (x > y) - (x < y)
 
     def set_family_view(self, mode=None, look=None):
         if mode:
             self.ui["fam_mode"] = mode
+            self.ui.pop("fam_fold", None)             # a new setting counts for every family again
         if look:
             self.ui["fam_look"] = look
         self.save_ui()
@@ -1961,12 +2045,7 @@ class Sessions(Gtk.Window):
             x, y = rank.get(model[a][C_ID], 999), rank.get(model[b][C_ID], 999)
             return (y > x) - (y < x)                  # the list is shown newest (highest) first
 
-        def key(it):
-            t = model[it][C_MTIME]
-            f = getattr(self, "_fam", {}).get(model[it][C_ID]) if self.fam_mode() != "off" else None
-            return (f[0], f[1], t) if f else (t, True, t)
-        x, y = key(a), key(b)
-        return (x > y) - (x < y)
+        return self._fam_time(model, a, b, _d)
 
     def earlier_markup(self, text):
         """How an earlier part of a family looks (Appearance)."""
@@ -2055,9 +2134,10 @@ class Sessions(Gtk.Window):
             return "    ↳ " + self.earlier_markup(self._plain_title(s))
         tail = ""
         if f:
+            folded = self.fam_folded(s["id"])
             tail = (f"  <small><span alpha='60%'>🌳 +{f[2] - 1} earlier part{'s' if f[2] > 2 else ''}</span></small>"
-                    if self.fam_mode() == "hide" else
-                    f"  <small><span alpha='60%'>🌳 {f[2]} parts</span></small>")
+                    if folded else f"  <small><span alpha='60%'>🌳 {f[2]} parts</span></small>")
+            return ("▸ " if folded else "▾ ") + self._plain_title(s, tail)
         return self._plain_title(s, tail)
 
     def _plain_title(self, s, tail=""):
@@ -2099,11 +2179,20 @@ class Sessions(Gtk.Window):
         self._dst = (0, None)
         self.find_families()
         self.store.clear()
+        self._row_at = {s["id"]: i for i, s in enumerate(sessions)}
         for s in sessions:
             self.store.append([s["id"], True, s["title"], short_dir(s["cwd"]), ago(s["mtime"]),
                                self.size_markup(s), status_of(s, self.live), s["mtime"],
                                float(s["size"]), self.title_markup(s),
                                self.status_markup(s, self.live), badge(agents.agent_of(s))])
+        col, way = self.sort.get_sort_column_id()
+        if col is not None and col >= 0:              # sort again now every row is there: while
+            self._quiet_sort = True                   # half filled, families couldn't be compared
+            try:
+                self.sort.set_sort_column_id(C_DIR if col != C_DIR else C_TITLE, way)
+                self.sort.set_sort_column_id(col, way)
+            finally:
+                self._quiet_sort = False
         sel = self.view.get_selection()
         for row in self.sort:
             if row[C_ID] in keep:
@@ -2347,7 +2436,9 @@ class Sessions(Gtk.Window):
                 and s["id"] not in self.live and not q:
             return False
         f = getattr(self, "_fam", {}).get(s["id"])
-        if f and not f[1] and self.fam_mode() == "hide" and not q and s["id"] not in self.live:
+        if f and not f[1] and self.fam_mode() != "off" and self.fam_folded(s["id"]) and not q \
+                and s["id"] not in self.live \
+                and bool(self.by_id.get(self._head.get(s["id"]), {}).get("archived")) == bool(s.get("archived")):
             return False                              # an earlier part: its newest part stands for it
         if q and self.gist.get_active():               # describing: nothing filters until you press Enter
             return self.hits is None or s["id"] in self.hits
@@ -3121,6 +3212,15 @@ class Sessions(Gtk.Window):
         return True
 
     def on_list_click(self, view, ev):
+        if ev.button == 1 and self.fam_mode() != "off":
+            hit = view.get_path_at_pos(int(ev.x), int(ev.y))
+            if hit and hit[1] is self.title_col and hit[2] < 26:
+                sid = self.sort[hit[0]][C_ID]
+                f = getattr(self, "_fam", {}).get(sid)
+                if f and f[1] and (self.sort[hit[0]][C_TITLE_MK] or "").startswith(("▸ ", "▾ ")):
+                    if ev.type == Gdk.EventType.BUTTON_PRESS:
+                        self.fam_toggle(sid)
+                    return True                       # a double click there never opens it
         if ev.button != 3:
             return False
         hit = view.get_path_at_pos(int(ev.x), int(ev.y))
@@ -3190,6 +3290,9 @@ class Sessions(Gtk.Window):
         add("▶ Pick up the next step it names…", lambda: self.on_pickup(), one and cl,
             why=oc if not cl else "select just one")
         add("🌳 Family tree…", self.on_family, one, why="select just one")
+        if one and ids[0] in getattr(self, "_root", {}) and self.fam_mode() != "off":
+            add("🌳 Show earlier parts in the list" if self.fam_folded(ids[0]) else
+                "🌳 Fold earlier parts away", lambda: self.fam_toggle(ids[0]))
         add("Fork (open a copy to try another direction)", self.on_fork, one and cl,
             why=oc if not cl else "select just one")
         add("🧹 Safe to retire?", self.on_retire, one and cl,
@@ -3369,6 +3472,11 @@ class Sessions(Gtk.Window):
         fc.add_filter(f)
         fc.set_margin_start(26)
         box.add(fc)
+        rc = Gtk.CheckButton(label="Show part 2 in the Claude app (Remote Control)")
+        rc.set_tooltip_text("Part 2 opens with Remote Control on, so you can follow it on your phone "
+                            "or in the Claude app as well as here.")
+        rc.set_active(remote_default())
+        box.add(rc)
         label("Anything to add for part 2? (optional)")
         tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
                           top_margin=6, bottom_margin=6)
@@ -3394,6 +3502,7 @@ class Sessions(Gtk.Window):
         ok = d.run() == Gtk.ResponseType.OK
         b = tv.get_buffer()
         out = {"file": fc.get_filename() or "" if two.get_active() else "", "check": chk.get_active(),
+               "remote": rc.get_active(),
                "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 20000)}
         d.destroy()
         return out if ok else None
@@ -3430,12 +3539,12 @@ class Sessions(Gtk.Window):
         if not a:
             return
         if a["file"]:
-            self.continue_from(s, a["file"], a["notes"])
+            self.continue_from(s, a["file"], a["notes"], remote=a.get("remote"))
             return
         path = handover.new_file(s)
         update_state(lambda st: st["handovers"].__setitem__(
-            s["id"], {"path": path, "asked": time.time(), "phase": "queued",
-                      "check": a["check"], "notes": a["notes"]}))
+            s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "queued",
+                      "check": a["check"], "notes": a["notes"], "remote": a.get("remote")}))
         self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
         self.ask_handovers(live_sessions())
         self.show_details()
@@ -3445,6 +3554,16 @@ class Sessions(Gtk.Window):
         stays in the queue, with the reason, until it is asked or you stop it."""
         todo = [(sid, h) for sid, h in load_state()["handovers"].items()
                 if h.get("phase") == "queued" and not h.get("failed") and sid in self.by_id]
+        for sid, h in [x for x in todo if x[1].get("why") == handover.UNSENT]:
+            lv = live.get(sid)                        # waits for Send it now / Clear it
+            pane = handover.core._pane(lv) if lv else ""
+            if pane and handover.ours_in_box(pane):
+                todo.remove((sid, h))
+            elif lv and lv["status"] in WORKING:      # you pressed Enter in its window
+                self.hand_note(sid, phase="", asked=time.time(), why="")
+                todo.remove((sid, h))
+            else:
+                self.hand_note(sid, why="")
         for sid, h in todo:
             lv = live.get(sid)
             why = ("it is working" if lv and lv["status"] in WORKING else
@@ -3502,6 +3621,58 @@ class Sessions(Gtk.Window):
         if ok or stop or sid not in live:
             GLib.idle_add(self.say, f"  {'✅' if ok else '❌'} {s['title'][:50]} — {msg}")
 
+    def queued_row(self, sid, h, t, lv, stop):
+        """What a handover still waiting to be asked says, from how the session is now."""
+        mins = int((time.time() - h.get("since", h.get("asked", time.time()))) // 60)
+        waited = f" Waited {mins} min so far." if mins >= 1 else ""
+        now = ("Ask now", lambda: self.hand_now(sid))
+        if lv and lv["status"] in WORKING:
+            return (f"⏳ {t}: waiting. This session is working right now; it will be asked for its "
+                    f"handover as soon as it finishes.{waited}", [now, stop])
+        if lv and lv["status"] == "waiting":
+            return (f"⏳ {t}: waiting. It is asking you something in its window: answer it there, "
+                    f"then it will be asked for its handover.{waited}", [now, stop])
+        if h.get("why") == handover.UNSENT:
+            return (f"⚠ {t}: Switchboard typed its handover request, but it wasn't sent. It is "
+                    "still in the session's input box.",
+                    [("Send it now", lambda: self.hand_unsent(sid, True)),
+                     ("Clear it", lambda: self.hand_unsent(sid, False)), stop])
+        return (f"⏳ {t}: about to be asked for its handover"
+                + (f". Last try: {h['why']}" if h.get("why") else "") + "." + waited, [now, stop])
+
+    def hand_now(self, sid):
+        """Try asking straight away, instead of at the next check."""
+        lv = live_sessions().get(sid)
+        if lv and lv["status"] in WORKING + ("waiting",):
+            self.say(f"  ⏳ {self.by_id.get(sid, {}).get('title', sid[:8])[:50]}: still "
+                     + ("working" if lv["status"] in WORKING else "asking you something")
+                     + "; it will be asked as soon as it is free")
+        self.hand_note(sid, why="")
+        self.ask_handovers(live_sessions())
+
+    def hand_unsent(self, sid, send):
+        """Send, or take back out, our request that is sitting unsent in its box."""
+        lv = live_sessions().get(sid)
+        t = self.by_id.get(sid, {}).get("title", sid[:8])[:50]
+        if not lv:
+            self.say(f"  ❌ {t}: it isn't open any more")
+            return
+
+        def work():
+            try:
+                ok, msg = (handover.send_unsent if send else handover.clear_unsent)(lv)
+            except Exception as e:
+                ok, msg = False, str(e)
+
+            def put(st):
+                e = st["handovers"].get(sid)
+                if e and ok:
+                    e.update(why="", **({"phase": "", "asked": time.time()} if send else {}))
+            update_state(put)
+            GLib.idle_add(lambda: (self.say(f"  {'✅' if ok else '❌'} {t}: request {msg}"),
+                                   self.show_hands(), False)[2])
+        threading.Thread(target=work, daemon=True).start()
+
     def hand_note(self, sid, **what):
         h = load_state()["handovers"].get(sid, {})
         if any(h.get(k) != v for k, v in what.items()):
@@ -3527,7 +3698,7 @@ class Sessions(Gtk.Window):
 
     def hand_ask_again(self, sid):
         """It stopped without finishing the file: ask for it once more."""
-        update_state(lambda st: st["handovers"][sid].update(phase="queued", why="")
+        update_state(lambda st: st["handovers"][sid].update(phase="queued", why="", since=time.time())
                      if sid in st["handovers"] else None)
         self.ask_handovers(live_sessions())
         self.show_details()
@@ -3556,8 +3727,7 @@ class Sessions(Gtk.Window):
                 rows.append((f"❌ {t}: {what}. {h['failed']}",
                              [("Try again", lambda sid=sid: self.hand_again(sid)), stop]))
             elif phase == "queued":
-                rows.append((f"⏳ {t}: will be asked for its handover as soon as it is free"
-                             + (f" ({h['why']})" if h.get("why") else ""), [stop]))
+                rows.append(self.queued_row(sid, h, t, lv, stop))
             elif phase == "checking":
                 rows.append((f"🔎 {t}: handover written. A fresh session is checking it, then part 2 opens",
                              [("Open part 2 now", lambda sid=sid: self.hand_skip(sid)), stop]))
@@ -3599,12 +3769,12 @@ class Sessions(Gtk.Window):
             self.hand_box.add(row)
         self.hand_box.set_visible(bool(rows))
 
-    def continue_from(self, s, path, notes=""):
+    def continue_from(self, s, path, notes="", remote=None):
         bad = handover.usable(path)
         if bad:
             self.say(f"  ❌ {bad}: {path}")
             return
-        ok, msg = handover.go_on(s, path, notes, mine=True)
+        ok, msg = handover.go_on(s, path, notes, mine=True, remote=remote)
         if ok:
             family.expect(s["id"], "handover", self.sessions, path)
         self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
@@ -3662,7 +3832,7 @@ class Sessions(Gtk.Window):
             update_state(take)
             if mine:
                 try:                                  # whatever goes wrong, it isn't forgotten
-                    ok, msg = handover.go_on(s, h["path"], h.get("notes") or "")
+                    ok, msg = handover.go_on(s, h["path"], h.get("notes") or "", remote=h.get("remote"))
                 except Exception as e:
                     ok, msg = False, str(e)
                 if ok:

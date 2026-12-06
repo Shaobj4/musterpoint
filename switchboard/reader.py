@@ -36,6 +36,93 @@ def _md():
     return md
 
 
+ITEM = re.compile(r"^( *)([-*+]|\d{1,3}[.)]) ")
+FENCE = re.compile(r"^( {0,3}| +)(`{3,}|~{3,})")
+
+
+def _kind(line):
+    s = line.lstrip(" ")
+    m = ITEM.match(s)
+    if m:
+        return "ul" if m.group(2) in "-*+" else "ol"
+    if re.match(r"#{1,6} ", s):
+        return "h"
+    return {">": "q", "|": "t"}.get(s[:1], "p")
+
+
+def tidy(text):
+    """Markdown as Claude writes it, made safe for python-markdown: a blank line wherever one
+    kind of block follows another (a list straight after a sentence, a heading, a table); lists
+    nested by 2 or 3 spaces put 4 spaces to each level; code fenced inside a list kept in it as
+    indented code. What is inside a code block is never changed."""
+    out, ctx, prev = [], None, ""
+    fence = None                  # (mark, how many spaces to take off, what to put in front) or None
+    ladder = []                   # how far each open nested list level is indented, as written
+    for line in text.split("\n"):
+        if fence:
+            mark, cut, pad = fence
+            f = FENCE.match(line)
+            if f and f.group(2)[0] == mark[0] and len(f.group(2)) >= len(mark) and not line.strip(" `~"):
+                fence, ctx = None, ("code" if pad is None else ctx)
+                if pad is None:
+                    out.append(line)
+                else:
+                    out.append("")
+                prev = line
+                continue
+            if pad is None:
+                out.append(line)
+            else:
+                body = line[min(cut, len(line) - len(line.lstrip(" "))):]
+                out.append(pad + body if body.strip() else pad)   # a blank line stays in the code
+            prev = line
+            continue
+        if not line.strip():
+            out.append(line)
+            prev = line
+            continue
+        lead = len(line) - len(line.lstrip(" "))
+        f = FENCE.match(line)
+        if lead >= 2 and ctx in ("ul", "ol"):
+            while ladder and ladder[-1] >= lead + (0 if ITEM.match(line) else 1):
+                ladder.pop()
+            if ITEM.match(line):
+                ladder.append(lead)
+                line = " " * (4 * len(ladder)) + line[lead:]
+            else:                                     # text or code that belongs to a list item
+                depth = len(ladder) + 1
+                if f:
+                    fence = (f.group(2), lead, " " * (4 * depth + 4))
+                    if out and out[-1].strip():
+                        out.append("")
+                    prev = line
+                    continue
+                if lead >= 4 * depth + 4:                 # already code at this level
+                    pass
+                elif lead - (ladder[-1] if ladder else 0) >= 6:   # code, written 2 spaces a level
+                    line = " " * (4 * depth + 4 + lead - (ladder[-1] if ladder else 0) - 6) + line.lstrip(" ")
+                else:
+                    line = " " * (4 * depth) + line[lead:]
+            out.append(line)
+            prev = line
+            continue
+        if lead >= 4 and not f:                       # an indented code block
+            out.append(line)
+            prev = line
+            continue
+        k = "code" if f else _kind(line)
+        if k in ("ul", "ol"):
+            ladder = []
+        if prev.strip() and (k != ctx or k == "h"):
+            out.append("")
+        if f:
+            fence = (f.group(2), 0, None)
+        ctx = k
+        out.append(line)
+        prev = line
+    return "\n".join(out)
+
+
 def _hex(rgba):
     return "#%02x%02x%02x" % (int(rgba.red * 255), int(rgba.green * 255), int(rgba.blue * 255))
 
@@ -83,7 +170,7 @@ def render(entries, who_name="Claude"):
             who_, cls = who_name, "claude"
             who = html.escape(who_)
             md.reset()
-            body = md.convert(e["text"])
+            body = md.convert(tidy(e["text"]))
         parts.append(f'<details class="msg {cls}" open><summary class="who">{who} <span>{when}</span>'
                      f'<i class="peek">{first}</i></summary><div class="body">{body}</div></details>')
     parts = [p if isinstance(p, str) else

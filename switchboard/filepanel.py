@@ -10,7 +10,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, GLib, Gio, GdkPixbuf, Pango, WebKit2      # noqa: E402
 
 from . import activity, core                                            # noqa: E402
-from .reader import Reader, _md, _hex                                    # noqa: E402
+from .reader import Reader, _md, _hex, tidy                                   # noqa: E402
 
 TEXT = {".txt", ".py", ".js", ".ts", ".json", ".css", ".html", ".sh", ".toml", ".yml", ".yaml",
         ".csv", ".ini", ".c", ".h", ".cpp", ".rs", ".go", ".java", ".lua", ".gd", ".sql", ".xml",
@@ -188,7 +188,7 @@ class FilePanel(Gtk.Box):
             more = "<p><i>Only the first part is shown.</i></p>" if len(raw) > BIG else ""
             if ext == ".md":
                 import re
-                body = re.sub(r'(<a\b[^>]*?)href="(?!https?://|mailto:)[^"]*"', r'\1href="#"', _md().convert(text))
+                body = re.sub(r'(<a\b[^>]*?)href="(?!https?://|mailto:)[^"]*"', r'\1href="#"', _md().convert(tidy(text)))
             else:
                 body = "<pre>" + html.escape(text) + "</pre>"
             return self.page(body + more)

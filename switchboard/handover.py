@@ -25,6 +25,7 @@ SECTIONS = ["Asked for", "Decided and why", "Where things are", "Done", "Tested 
 TAIL = 4 * 1024 * 1024
 SETTLE = 2                        # seconds
 QUIET = 30                        # seconds without a change before a file counts as final
+PASTE_OVER = 300                  # letters: longer messages go in as one paste
 # How a transcript names a permission mode -> the option that sets it. Skipping every
 # permission check is never carried over without you choosing it again.
 MODES = {"default": "manual", "manual": "manual", "plan": "plan", "auto": "auto",
@@ -91,8 +92,13 @@ def type_into(lv, text):
 def _type(lv, pane, text):
     if lv["status"] in core.WORKING:
         return False, "it is busy working; try again when it has finished"
-    if lv["status"] == "waiting" or not core._box_empty(pane):
-        return False, "it is asking you something, or its input box isn't empty; nothing typed"
+    if lv["status"] == "waiting":
+        return False, "it is asking you something: answer it in its window first; nothing typed"
+    if not core._box_empty(pane):
+        if ours_in_box(pane):
+            return False, UNSENT
+        return False, ("there is text in its input box that hasn't been sent (or it is showing a "
+                       "question); nothing typed")
     # Control characters would act as key presses; line breaks and tabs go in as a paste.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(c if c.isprintable() or c in "\n\t" else " " for c in text).strip("\n").rstrip()
@@ -117,6 +123,9 @@ def _type(lv, pane, text):
     time.sleep(0.5)
     if not core._wait(arrived, 6):                    # a busy screen can be slow to draw it
         return False, "the text didn't arrive whole, so Enter was not pressed; look at its window"
+    box = squash(core._input_box(core._screen(pane)))
+    if box.startswith("[Pastedtext") and MARK in text:
+        _FOLDED[pane] = box                           # so it is still known as ours if Enter fails
     now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
     if now is None or not core._owns(pane, lv["pid"]):
         # it closed while the text went in: Enter could now reach a plain command line
@@ -130,12 +139,14 @@ def _type(lv, pane, text):
         return False, "the text is in its box, but Enter couldn't be pressed; look at its window"
     if not core._wait(lambda: not arrived(), 4):      # a last "\\" makes Enter a new line, say
         return False, "Enter was pressed, but the text is still in its box; look at its window"
+    _FOLDED.pop(pane, None)
     return True, "asked"
 
 
 def _put(pane, text):
-    """Put text in the input box without pressing Enter."""
-    if "\n" not in text and "\t" not in text:
+    """Put text in the input box without pressing Enter. Long text goes in as one paste too:
+    a key press per letter is slow, and Claude may fold it to "[Pasted text]", which counts."""
+    if "\n" not in text and "\t" not in text and len(text) <= PASTE_OVER:
         if text.endswith(";"):                        # tmux would take it as "next command"
             text = text[:-1] + "\\;"
         return subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text]).returncode == 0
@@ -144,6 +155,72 @@ def _put(pane, text):
     if subprocess.run(["tmux", "load-buffer", "-b", buf, "-"], input=text, text=True).returncode:
         return False
     return subprocess.run(["tmux", "paste-buffer", "-d", "-p", "-r", "-b", buf, "-t", pane]).returncode == 0
+
+
+UNSENT = "Switchboard's request is in its input box but wasn't sent"
+MARK = f"{END}. Then stop, and do no other work."
+
+
+_FOLDED = {}                      # pane -> what our pasted request was folded to ("[Pasted text #1 …]")
+
+
+def ours_in_box(pane):
+    """Is our handover request sitting in this session's input box, typed but not sent?"""
+    box = "".join(core._input_box(core._screen(pane)).split())
+    return "".join(MARK.split()) in box or bool(box) and _FOLDED.get(pane) == box
+
+
+def _ready_pane(lv):
+    """(pane, "") when we may press keys in this open session's box, else ("", why not)."""
+    pane = core._pane(lv or {})
+    if not pane:
+        return "", "Switchboard can't reach its window"
+    now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
+    if now is None or not core._owns(pane, lv["pid"]):
+        return "", "it isn't open any more"
+    if now["status"] in core.WORKING or now["status"] == "waiting":
+        return "", "it is busy just now; try again when it has finished"
+    q = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{pane_in_mode}"],
+                       capture_output=True, text=True).stdout.strip()
+    if q != "0":
+        return "", "its window is scrolled up; scroll to the bottom first"
+    if not ours_in_box(pane):
+        return "", "the request isn't in its input box any more"
+    return pane, ""
+
+
+def send_unsent(lv):
+    """Press Enter on our request that is waiting in the box. Returns (ok, message)."""
+    pane = core._pane(lv or {})
+    with core.pane_lock(pane or "none") as mine:
+        if not mine:
+            return False, "something else is being typed into it; try again in a moment"
+        pane, why = _ready_pane(lv)
+        if not pane:
+            return False, why
+        if subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"]).returncode:
+            return False, "Enter couldn't be pressed; look at its window"
+        if not core._wait(lambda: not ours_in_box(pane), 4):
+            return False, "Enter was pressed, but the text is still in its box; look at its window"
+        _FOLDED.pop(pane, None)
+        return True, "sent"
+
+
+def clear_unsent(lv):
+    """Take our unsent request back out of the box. Returns (ok, message)."""
+    pane = core._pane(lv or {})
+    with core.pane_lock(pane or "none") as mine:
+        if not mine:
+            return False, "something else is being typed into it; try again in a moment"
+        pane, why = _ready_pane(lv)
+        if not pane:
+            return False, why
+        for _ in range(80):                         # Ctrl+U clears one screen line at a time
+            subprocess.run(["tmux", "send-keys", "-t", pane, "C-u"])
+            if core._wait(lambda: core._box_empty(pane), 0.4):
+                _FOLDED.pop(pane, None)
+                return True, "cleared"
+        return False, "some text is still in its box; look at its window"
 
 
 def start(s, live=None, path=""):
@@ -245,9 +322,9 @@ def part_name(title):
     return f"{m[1]} (part {int(m[2]) + 1})" if m else f"{title[:100]} (part 2)"
 
 
-def go_on(s, path, extra="", start_session=None, mine=False):
+def go_on(s, path, extra="", start_session=None, mine=False, remote=None):
     """Open the next part. mine: you picked the file yourself, so it needn't have our
-    headings. Returns (ok, message)."""
+    headings. remote: show it in the Claude app (None: your setting). Returns (ok, message)."""
     done, why = (not usable(path), usable(path)) if mine else ready(path)
     if not done:
         return False, "the handover isn't complete: " + why
@@ -255,7 +332,7 @@ def go_on(s, path, extra="", start_session=None, mine=False):
         s = next((x for x in core.all_sessions() if x["id"] == s["id"]), None)
         if s is None:
             return False, "the earlier conversation's file couldn't be found"
-    o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=core.remote_default(),
+    o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=core.remote_default() if remote is None else bool(remote),
              name=part_name(s["title"]))
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
                     f"earlier conversation is in {s['path']}: search it whenever a detail is "

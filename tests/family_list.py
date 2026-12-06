@@ -29,6 +29,11 @@ def shot(name, win=None):
     Gdk.pixbuf_get_from_window(x, 0, 0, x.get_width(), x.get_height()).savev(H + "/" + name, "png", [], [])
 
 
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+
 def a():
     w.sort.set_sort_column_id(g.C_MTIME, Gtk.SortType.DESCENDING)
     o = order()
@@ -37,6 +42,36 @@ def a():
     assert "3 parts" in title(new["id"]) and "↳" in title(old["id"]) and 'size="smaller"' in title(old["id"])
     assert 'alpha="70%"' in title(old["id"]) and "italic" not in title(old["id"]), "the usual look: faded"
     shot("grouped.png")
+    assert title(new["id"]).startswith("▾ ")
+    # whatever the list is sorted by, a family stays together under its newest part
+    for col, way in ((g.C_STATUS, 0), (g.C_TITLE, 0), (g.C_TITLE, 1), (g.C_BYTES, 1), (g.C_BYTES, 0),
+                     (g.C_DIR, 0), (g.C_MTIME, 0)):
+        w.sort.set_sort_column_id(col, Gtk.SortType(way))
+        o = order()
+        i = o.index(new["id"])
+        assert o[i:i + 3] == [new["id"], old["id"], oldest["id"]], (col, way, o)
+        assert o.count(new["id"]) == 1 and len(o) == len(set(o))
+    w.sort.set_sort_column_id(g.C_STATUS, Gtk.SortType.ASCENDING)
+    # fold one family away and back: remembered, and the ▸ beside its title does it too
+    w.fam_toggle(old["id"])
+    assert old["id"] not in order() and oldest["id"] not in order(), order()
+    assert title(new["id"]).startswith("▸ ") and "+2 earlier parts" in title(new["id"])
+    assert True in json.load(open(g.UI))["fam_fold"].values()
+    pump()
+    path = next(r.path for r in w.sort if r[g.C_ID] == new["id"])
+    area = w.view.get_cell_area(path, w.title_col)
+    whole = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    ev = whole.button                                          # as the window hands it over
+    ev.button, ev.x, ev.y = 1, float(area.x + 8), float(area.y + area.height // 2)
+    assert w.on_list_click(w.view, ev) is True
+    o = order()
+    assert o[o.index(new["id"]):o.index(new["id"]) + 3] == [new["id"], old["id"], oldest["id"]], o
+    assert title(new["id"]).startswith("▾ ")
+    ev.x = float(area.x + area.width - 20)
+    assert w.on_list_click(w.view, ev) is False, "elsewhere on the row: a normal click"
+    w.sort.set_sort_column_id(g.C_MTIME, Gtk.SortType.DESCENDING)
+    pump()
+    shot("folding.png")
     w.set_family_view(look="italic")
     assert 'style="italic"' in title(oldest["id"])
     w.set_family_view(look="small")

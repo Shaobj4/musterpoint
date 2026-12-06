@@ -57,6 +57,16 @@ os.makedirs(os.path.expanduser(o["cwd"]), exist_ok=True)
 o["cwd"] = os.path.expanduser(o["cwd"])
 argv, err = core.build_command(o)
 print("command ok:", err == "" and argv[-2] == "--", argv[1:8])
+# Remote Control for part 2: your choice in the Hand over window, else your setting
+for want in (True, False):
+    got.clear()
+    h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1], remote=want)
+    o2 = dict(got[0], cwd=o["cwd"])
+    a2, e2 = core.build_command(o2)
+    assert e2 == "" and any(x.startswith("--remote-control=") for x in a2) == want, (want, a2)
+got.clear()
+h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1])
+assert got[0]["remote"] == core.remote_default()
 print("refuses early:", h.go_on(s, f + ".none", start_session=lambda o: (True, "BAD")))
 # a stand-in "Claude" screen: rule, prompt sign, rule; it records what is typed
 fake = H + "/fake.py"
@@ -98,4 +108,17 @@ assert h.END in t and t.count("\n") == 1, t
 real(["tmux", "-L", SOCK, "kill-session", "-t", "t"])
 assert real(["tmux", "-L", SOCK, "ls"], capture_output=True).returncode != 0
 assert all(a[1:3] == ["-L", SOCK] for a in sent)
+# A long message: Claude shows only its last lines under "─── ↑ 3 more ───" and the prompt
+# sign scrolls away (6 Dec: the request sat unsent because the box looked empty).
+R = "─" * 40
+long_screen = "\n".join(["❯ an earlier message of yours, in the history", "  ● an answer", "",
+                         "─── ↑ 3 more " + R, "  words where they matter. Make the last line",
+                         "  exactly: END OF HANDOVER. Then stop.", R, "  ⏵⏵ auto mode on"])
+box = core._input_box(long_screen)
+assert box.split() == "words where they matter. Make the last line exactly: END OF HANDOVER. Then stop.".split(), box
+assert not core._input_box_empty(long_screen)
+assert core._input_box("❯ hello\n" + R) == " hello"
+assert not core._input_box_empty("❯\n─── ↑ 3 more " + R + "\n  the end of a draft\n" + R), "not empty"
+assert core._input_box_empty("❯\n" + R + "\n  ⏵⏵ auto mode on")
+assert core._input_box("─── ↑ 2 more " + R + "\nold\n" + R + "\n❯ new\n" + R) == " new"   # newest wins
 print("ALL PASSED")
