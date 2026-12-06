@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.10
+
+- **A session too full to write its own handover can still be handed over.** The Hand over window has a
+  third way, "Have a fresh session write it from the saved conversation", picked for you when the
+  session is 90% full or more. Switchboard saves the conversation as text (privately), a fresh session
+  writes the handover from it, and part 2 opens as usual. The full session isn't touched.
+- **An old handover request left unsent in a session's box** is now cleared and asked again in one
+  click ("Clear it and ask again"): sending the old one could have named a different file, and the
+  handover would have waited for ever.
+- Reviewed by DeepSeek (through OpenCode). Fixed from it: part 2 opens as soon as the fresh session's
+  handover is finished, even if the full session is showing a question; "Start it again" if that fresh
+  session has gone; it never follows file paths found in the conversation; Claude sessions only; and it
+  starts in your home folder when the session's folder is on a drive that isn't plugged in.
+
 ## 0.9.9
 
 Reviewed by Big Pickle and DeepSeek (through OpenCode); every real finding fixed and tested.

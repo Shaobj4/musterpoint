@@ -121,28 +121,27 @@ def a():
         asked,
         texts(),
     )
-    # our own request typed but not sent: offer Send it now / Clear it, and don't retry meanwhile
+    # an earlier request still unsent in its box (it may name another file): clear it and ask
+    # again; meanwhile nothing more is typed
     answer[0] = (False, h.UNSENT)
     h.ours_in_box = lambda pane: True
     w.hand_note(s["id"], why="")
     tick()
     rows = w.hand_rows(live)
-    assert len(asked) == 2 and "wasn't sent" in rows[0][0], rows
-    assert [b for b, _f in rows[0][1]] == ["Send it now", "Clear it", "Stop"], rows
+    assert len(asked) == 2 and "still in the session's input box, unsent" in rows[0][0], rows
+    assert [b for b, _f in rows[0][1]] == ["Clear it and ask again", "Stop"], rows
     tick()
     tick()
     assert len(asked) == 2, "not typed again while it sits in the box"
-    h.send_unsent = lambda lv: (True, "sent")
-    dict(rows[0][1])["Send it now"]()
+    cleared = []
+    h.clear_unsent = lambda lv: (cleared.append(1), (True, "cleared"))[1]
+    dict(rows[0][1])["Clear it and ask again"]()
     end = time.time() + 3
-    while hs()[s["id"]].get("phase") == "queued" and time.time() < end:
+    while hs()[s["id"]].get("why") and time.time() < end:
         pump()
         time.sleep(0.05)
-    assert hs()[s["id"]]["phase"] == "" and "writing its handover" in texts()[0], (hs(), texts())
-    # (put back: queued again, as if that Enter had never happened)
-    w.hand_note(s["id"], phase="queued", why="")
-    asked.pop()
-    asked.pop()
+    assert cleared and hs()[s["id"]]["phase"] == "queued" and not hs()[s["id"]]["why"], hs()
+    del asked[:]                                      # (count from here as before)
     answer[0] = (False, "its input box isn't empty; nothing typed")
     tick()
     h.ours_in_box = lambda pane: False
@@ -242,6 +241,37 @@ def b():
     tick()
     assert len(op) == 1
     w.hand_stop(s["id"])
+    # too full to write: a fresh session writes it from the saved conversation, then part 2 opens
+    live[s["id"]] = mk()
+    rescued = []
+    h.start_rescue = lambda s, p, **k: (rescued.append(p), (True, "opened"))[1]
+    opt.update(rescue=True, check=False)
+    n, m = len(parts), len(asked)
+    time.sleep(1.1)                                   # file names count seconds: not an earlier one
+    w.on_handover()
+    pump()
+    p = hs()[s["id"]]["path"]
+    assert rescued == [p] and hs()[s["id"]]["phase"] == "rescue" and len(asked) == m, hs()
+    assert "is writing its handover from the saved conversation" in texts()[0], texts()
+    assert [b for b, _f in w.hand_rows(live)[0][1]] == ["Start it again", "Stop"]
+    core.update_state(lambda st: st["handovers"][s["id"]].update(asked=time.time() - 500))
+    tick()
+    assert "is writing its handover" in texts()[0], ("never 'has stopped'", texts())
+    live[s["id"]]["status"] = "waiting"               # the full session at a question: no matter
+    write(p)
+    tick()
+    assert len(parts) == n + 1 and parts[-1] == p and not hs()
+    # and if that fresh session can't open: kept, and Try again tries it again
+    h.start_rescue = lambda s, p, **k: (rescued.append(p), (False, "no claude"))[1]
+    w.hand_done = []
+    w.on_handover()
+    pump()
+    assert hs()[s["id"]]["failed"] == "no claude" and "writes the handover didn't open" in texts()[0], texts()
+    w.hand_again(s["id"])
+    pump()
+    assert len(rescued) == 3
+    w.hand_stop(s["id"])
+    opt["rescue"] = False
     print("ALL PASSED")
     os._exit(0)
 

@@ -166,7 +166,10 @@ def drive(kind):
         assert r[0].get_active() and go_.get_sensitive()
         d.response(Gtk.ResponseType.OK)
     elif kind == "nofile":
-        r[1].set_active(True)
+        fresh = [x for x in r if "saved conversation" in x.get_label()][0]
+        fresh.set_active(True)
+        assert go_.get_sensitive(), "the fresh-session way needs no file"
+        [x for x in r if "file I already have" in x.get_label()][0].set_active(True)
         assert not go_.get_sensitive()
         d.response(Gtk.ResponseType.CANCEL)
 

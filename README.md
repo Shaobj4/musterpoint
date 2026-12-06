@@ -79,7 +79,8 @@ The tools Switchboard can't type into yet are read from their own files, so noth
   and the session checks for proof (a fresh session can give a second opinion).
 - **Hand over and continue**: a full session writes everything down, and part 2 opens with the same
   settings, in the Claude app too if you tick it. If it is busy, Switchboard waits until it is free and
-  says what it is waiting for.
+  says what it is waiting for. A session too full to write
+  its own handover gets one written by a fresh session from the saved conversation.
 - **Pick up the next step** a session's last message names, after you say yes. Any command other than
   `claude` is typed into a terminal for you, never run.
 - **Next message** suggestions, **one message to many** sessions, and **voice input** (offline, with

@@ -3462,6 +3462,14 @@ class Sessions(Gtk.Window):
         chk.set_active(self.check_hand.get_active())
         chk.set_margin_start(26)
         box.add(chk)
+        pct = (context.read(s["path"]) or {}).get("pct") or 0
+        three = Gtk.RadioButton.new_with_label_from_widget(one, "Have a fresh session write it from the "
+                                                          "saved conversation")
+        box.add(three)
+        l3 = label("<small>For a session too full to write its own"
+                   + (f" (this one is {round(pct)}% full)" if pct >= handover.FULL else "")
+                   + ". The session itself isn't touched.</small>")
+        l3.set_margin_start(26)
         two = Gtk.RadioButton.new_with_label_from_widget(one, "Use a handover file I already have")
         box.add(two)
         fc = Gtk.FileChooserButton(title="Choose its handover file", action=Gtk.FileChooserAction.OPEN)
@@ -3491,17 +3499,20 @@ class Sessions(Gtk.Window):
         def update(*_):
             fc.set_sensitive(two.get_active())
             chk.set_sensitive(one.get_active())
-            go.set_sensitive(one.get_active() or bool(fc.get_filename()))
-        for w in (one, two):
+            go.set_sensitive(not two.get_active() or bool(fc.get_filename()))
+        for w in (one, two, three):
             w.connect("toggled", update)
         fc.connect("file-set", lambda *_: (two.set_active(True), update()))
         two.set_active(from_file)
+        if not from_file and pct >= handover.FULL:
+            three.set_active(True)
         update()
         d.get_content_area().pack_start(box, True, True, 0)
         d.show_all()
         ok = d.run() == Gtk.ResponseType.OK
         b = tv.get_buffer()
-        out = {"file": fc.get_filename() or "" if two.get_active() else "", "check": chk.get_active(),
+        out = {"file": fc.get_filename() or "" if two.get_active() else "",
+               "check": chk.get_active() and one.get_active(), "rescue": three.get_active(),
                "remote": rc.get_active(),
                "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 20000)}
         d.destroy()
@@ -3515,7 +3526,8 @@ class Sessions(Gtk.Window):
         s = self.by_id[ids[0]]
         pend = load_state()["handovers"].get(s["id"])
         if pend and pend.get("failed"):
-            what = ("couldn't be asked for its handover" if pend.get("stage") == "ask"
+            what = ("couldn't be asked for its handover" if pend.get("stage") == "ask" else
+                    "couldn't get a fresh session to write its handover" if pend.get("stage") == "rescue"
                     else "has its handover, but part 2 didn't open")
             if self.confirm(f"“{_esc(s['title'][:60])}” {what}:\n{_esc(pend['failed'])}"
                             "\n\nNothing is lost. Try again?", "Try again"):
@@ -3542,6 +3554,12 @@ class Sessions(Gtk.Window):
             self.continue_from(s, a["file"], a["notes"], remote=a.get("remote"))
             return
         path = handover.new_file(s)
+        if a.get("rescue"):
+            update_state(lambda st: st["handovers"].__setitem__(
+                s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "rescue",
+                          "check": False, "notes": a["notes"], "remote": a.get("remote")}))
+            self.hand_rescue(s["id"])
+            return
         update_state(lambda st: st["handovers"].__setitem__(
             s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "queued",
                       "check": a["check"], "notes": a["notes"], "remote": a.get("remote")}))
@@ -3555,7 +3573,7 @@ class Sessions(Gtk.Window):
         todo = [(sid, h) for sid, h in load_state()["handovers"].items()
                 if h.get("phase") == "queued" and not h.get("failed") and sid in self.by_id]
         for sid, h in [x for x in todo if x[1].get("why") == handover.UNSENT]:
-            lv = live.get(sid)                        # waits for Send it now / Clear it
+            lv = live.get(sid)                        # waits for Clear it and ask again
             pane = handover.core._pane(lv) if lv else ""
             if pane and handover.ours_in_box(pane):
                 todo.remove((sid, h))
@@ -3633,12 +3651,27 @@ class Sessions(Gtk.Window):
             return (f"⏳ {t}: waiting. It is asking you something in its window: answer it there, "
                     f"then it will be asked for its handover.{waited}", [now, stop])
         if h.get("why") == handover.UNSENT:
-            return (f"⚠ {t}: Switchboard typed its handover request, but it wasn't sent. It is "
-                    "still in the session's input box.",
-                    [("Send it now", lambda: self.hand_unsent(sid, True)),
-                     ("Clear it", lambda: self.hand_unsent(sid, False)), stop])
+            return (f"⚠ {t}: an earlier handover request from Switchboard is still in the session's "
+                    "input box, unsent. Clear it, and the session is asked again.",
+                    [("Clear it and ask again", lambda: self.hand_unsent(sid, False)), stop])
         return (f"⏳ {t}: about to be asked for its handover"
                 + (f". Last try: {h['why']}" if h.get("why") else "") + "." + waited, [now, stop])
+
+    def hand_rescue(self, sid):
+        """Open the fresh session that writes the handover from the saved conversation."""
+        s, h = self.by_id.get(sid), load_state()["handovers"].get(sid)
+        if not s or not h:
+            return
+        try:
+            ok, msg = handover.start_rescue(s, h["path"])
+        except Exception as e:
+            ok, msg = False, str(e)
+        update_state(lambda st: st["handovers"].get(sid, {}).update(
+            {"asked": time.time()} if ok else {"failed": msg or "unknown reason", "stage": "rescue"}))
+        self.say(f"  {'🛟' if ok else '❌'} {s['title'][:50]}: a fresh session is writing its handover "
+                 f"from the saved conversation — {msg}")
+        self.show_hands()
+        self.show_details()
 
     def hand_now(self, sid):
         """Try asking straight away, instead of at the next check."""
@@ -3690,9 +3723,14 @@ class Sessions(Gtk.Window):
             h = st["handovers"].get(sid)
             if h:
                 h.pop("failed", None)
-                if h.pop("stage", "") == "ask":
+                stage = h.pop("stage", "")
+                if stage == "ask":
                     h.update(phase="queued", why="")
+                again.append(stage)
+        again = []
         update_state(put)
+        if again == ["rescue"]:
+            self.hand_rescue(sid)
         self.check_handovers(live_sessions())
         self.show_details()
 
@@ -3723,11 +3761,17 @@ class Sessions(Gtk.Window):
             if sid not in self.by_id:
                 rows.append((f"🤝 {t}: its conversation can't be found just now (an unplugged drive?)", [stop]))
             elif h.get("failed"):
-                what = "couldn't be asked" if h.get("stage") == "ask" else "part 2 didn't open"
+                what = {"ask": "couldn't be asked", "rescue": "the fresh session that writes the handover "
+                        "didn't open"}.get(h.get("stage"), "part 2 didn't open")
                 rows.append((f"❌ {t}: {what}. {h['failed']}",
                              [("Try again", lambda sid=sid: self.hand_again(sid)), stop]))
             elif phase == "queued":
                 rows.append(self.queued_row(sid, h, t, lv, stop))
+            elif phase == "rescue":
+                rows.append((f"🛟 {t}: a fresh session (“Handover writer”) is writing its handover from the "
+                             f"saved conversation ({handover.ready(h['path'])[1] or 'done'}). Part 2 opens "
+                             "when it is finished. If that session has gone, start it again.",
+                             [("Start it again", lambda sid=sid: self.hand_rescue(sid)), stop]))
             elif phase == "checking":
                 rows.append((f"🔎 {t}: handover written. A fresh session is checking it, then part 2 opens",
                              [("Open part 2 now", lambda sid=sid: self.hand_skip(sid)), stop]))
@@ -3792,8 +3836,10 @@ class Sessions(Gtk.Window):
                         failed="Switchboard stopped while opening part 2. Look for it first; "
                                "if it isn't there, try again", stage="open", phase=""))
                 continue
-            if not s or h.get("failed") or h.get("phase") == "queued" or (sid in live and live[sid]["status"] != "idle"):
-                continue                              # working, or stopped at a question
+            if not s or h.get("failed") or h.get("phase") == "queued" or (
+                    h.get("phase") != "rescue" and sid in live and live[sid]["status"] != "idle"):
+                continue                              # working, or stopped at a question (a fresh
+                                                      # session writing it needn't wait for that)
             if not handover.ready(h["path"])[0]:
                 continue
             if h.get("phase") == "checking":
