@@ -102,8 +102,9 @@ scr = [""]
 h.core._box_empty = lambda p: True
 h.core._inside = lambda a, b: True
 h._inside = h.core._inside
-lives = {}
+lives = {"x": {"pid": 7, "status": "idle"}}       # the pretend session is open
 core.live_sessions = lambda: lives
+h.core._owns = lambda pane, pid: True
 
 
 def run(a, **k):
@@ -136,11 +137,11 @@ scr[0] = f"Start no other work.\n❯ Start\n{rule}"
 r = h._type(lv, "%1", "Start no other work.")
 assert not r[0] and not any(a[-1] == "Enter" for a in calls[n:]), r
 n = len(calls)
-lives["x"] = {"pid": 7, "status": "waiting"}
+lives["x"]["status"] = "waiting"
 scr[0] = f"❯ yes please\n{rule}"
 r = h._type(lv, "%1", "yes please")
 assert not r[0] and "something else" in r[1] and not any(a[-1] == "Enter" for a in calls[n:])
-lives.clear()
+lives["x"]["status"] = "idle"
 scr[0] = f"❯ x=1;\n{rule}"
 assert h._type(lv, "%1", "x=1;")[0] and any(a[-1] == "x=1\\;" for a in calls)
 # 5 a long answer reaches the session whole

@@ -1,8 +1,11 @@
 # Security
 
 Switchboard runs on your own machine and sends no telemetry. By itself it talks only to
-the local model server you configure (default `http://127.0.0.1:8080`). Messages, answers,
-checks and handovers you send go to your Claude sessions, and so to Anthropic.
+the local model server you configure (default `http://127.0.0.1:8080`) and, once and only after you
+say yes, downloads the small search model from Hugging Face, checked against its published SHA-256
+fingerprint before it is kept. The search model runs on your computer: what you search for never
+leaves it. Messages, answers, checks and handovers you send go to your Claude sessions, and so to
+Anthropic.
 
 **The phone page** is off until you set a passcode and switch it on. It listens only on your
 Tailscale address, refuses other networks, checks the address it was asked for, stores the

@@ -3,7 +3,8 @@
 Your description is turned into numbers the same way, and the closest pieces win.
 
 The model (nomic-embed-text, 146 MB) runs with llama.cpp's llama-server on the processor only, so the
-graphics card stays free. It starts when you search and stops after 10 idle minutes. What it reads comes
+graphics card stays free. It starts when you search (about a second) and closes as soon as the search
+is done; the background helper does the same when it reads new sessions. What it reads comes
 from Switchboard's own search index, where secrets are already hidden.
 """
 
@@ -90,7 +91,10 @@ def _up():
 
 def ensure(wait=60):
     """The model, running (started now if need be). Returns a problem or ""."""
-    with _lock:
+    import fcntl
+    _private_dir(STATE)
+    with _lock, open(os.path.join(STATE, "meaning.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)               # the window and the helper: one starts it
         if _up():
             open(USED, "w").close()
             return ""
@@ -104,16 +108,20 @@ def ensure(wait=60):
                               "-t", str(max(2, (os.cpu_count() or 4) // 2))],
                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-        _private_dir(STATE)
-        atomic_write(PIDFILE, str(p.pid))
         end = time.time() + wait
         while time.time() < end:
             if p.poll() is not None:
                 return "the search model wouldn't start"
             if _up():
+                atomic_write(PIDFILE, str(p.pid))    # only once it answers
                 open(USED, "w").close()
                 return ""
             time.sleep(0.3)
+        p.terminate()                                # never left running in the background
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
         return "the search model took too long to start"
 
 
@@ -151,6 +159,7 @@ def embed(texts, query=False):
         req = urllib.request.Request(URL + "/v1/embeddings", data=body, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
             out += [d["embedding"] for d in json.load(r)["data"]]
+    _private_dir(STATE)
     open(USED, "w").close()
     v = np.array(out, dtype="float32")
     return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
@@ -158,11 +167,25 @@ def embed(texts, query=False):
 
 def _db():
     _private_dir(STATE)
-    db = sqlite3.connect(DB, timeout=30)
-    db.executescript("""CREATE TABLE IF NOT EXISTS pieces(sid TEXT, n INTEGER, h TEXT, text TEXT, vec BLOB,
-                                                         PRIMARY KEY(sid, n));
-                        CREATE TABLE IF NOT EXISTS done(sid TEXT PRIMARY KEY, sig TEXT);""")
-    return db
+    for attempt in (1, 2):
+        try:
+            db = sqlite3.connect(DB, timeout=30)
+            db.executescript("""CREATE TABLE IF NOT EXISTS pieces(sid TEXT, n INTEGER, h TEXT, text TEXT, vec BLOB,
+                                                                 PRIMARY KEY(sid, n));
+                                CREATE TABLE IF NOT EXISTS done(sid TEXT PRIMARY KEY, sig TEXT);
+                                CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);""")
+            made = dict(db.execute("SELECT k, v FROM meta")).get("model")
+            if made != os.path.basename(MODEL):      # numbers from another model don't compare
+                db.executescript("DELETE FROM pieces; DELETE FROM done;")
+                db.execute("INSERT OR REPLACE INTO meta VALUES('model', ?)", (os.path.basename(MODEL),))
+                db.commit()
+            return db
+        except sqlite3.DatabaseError:
+            if attempt == 2:
+                raise
+            for end in ("", "-wal", "-shm"):         # damaged: put it aside and read everything again
+                if os.path.exists(DB + end):
+                    os.replace(DB + end, DB + ".bad" + end)
 
 
 def pieces(s):
@@ -173,11 +196,16 @@ def pieces(s):
     head = " · ".join(x for x in [s["title"], sm.get("about", "")] + list(sm.get("done") or [])
                       + list(sm.get("outstanding") or []) if x)
     out = [head] if head else []
+    db = None
     try:
-        rows = search.reader().execute("SELECT role, text FROM msgs WHERE sid=? AND role != 'tool' "
-                                       "ORDER BY rowid", (s["id"],)).fetchall()
+        db = search.reader()
+        rows = db.execute("SELECT role, text FROM msgs WHERE sid=? AND role != 'tool' ORDER BY rowid",
+                          (s["id"],)).fetchall()
     except sqlite3.Error:
         rows = []
+    finally:
+        if db is not None:
+            db.close()
     buf = ""
     for role, text in rows:
         line = ("You: " if role == "user" else "AI: ") + " ".join(text.split())
@@ -195,6 +223,12 @@ def pieces(s):
     return out
 
 
+def _sig(s, rec):
+    """What, if it changes, means a session must be read again. Other tools' chats are rewritten whole,
+    so their time counts too."""
+    return f"{s['size']}:{rec.get('made_at') if rec else ''}" + (f":{s['mtime']}" if s.get("agent") else "")
+
+
 def refresh(sessions, progress=None, most=None):
     """Bring the numbers up to date: only new or changed pieces are sent to the model. most: read at
     most this many sessions now, newest first (the background helper reads the rest)."""
@@ -202,14 +236,15 @@ def refresh(sessions, progress=None, most=None):
     db = _db()
     done = dict(db.execute("SELECT sid, sig FROM done"))
     want = {s["id"]: s for s in sessions}
-    for sid in set(done) - set(want):                # binned or gone
+    from . import core
+    for sid in set(done) - set(want) if not core.partial[0] else ():    # binned or gone
         db.execute("DELETE FROM pieces WHERE sid=?", (sid,))
         db.execute("DELETE FROM done WHERE sid=?", (sid,))
     db.commit()                                      # kept even when nothing else changes
     todo = []
     for s in sessions:
         rec = cached_summary(s)[0]
-        sig = f"{s['size']}:{rec.get('made_at') if rec else ''}"
+        sig = _sig(s, rec)
         if done.get(s["id"]) != sig:
             todo.append((s, sig))
     todo.sort(key=lambda x: -x[0]["mtime"])
@@ -244,7 +279,7 @@ def waiting(sessions):
     n = 0
     for s in sessions:
         rec = cached_summary(s)[0]
-        n += done.get(s["id"]) != f"{s['size']}:{rec.get('made_at') if rec else ''}"
+        n += done.get(s["id"]) != _sig(s, rec)
     return n
 
 

@@ -23,7 +23,12 @@ HOW = {"handover": "Part 2 of", "fork": "Copy of", "you": "A later part of"}
 
 def _data(st=None):
     d = (st or core.load_state()).get("family") or {}
-    return dict(d, links=d.get("links") or {}, no=d.get("no") or [], expect=d.get("expect") or [])
+    d = d if isinstance(d, dict) else {}
+    links = d.get("links") if isinstance(d.get("links"), dict) else {}
+    links = {k: v for k, v in links.items() if isinstance(v, dict) and isinstance(v.get("parent"), str)}
+    no = d.get("no") if isinstance(d.get("no"), list) else []
+    expect = [e for e in d.get("expect") or [] if isinstance(e, dict) and isinstance(e.get("when"), (int, float))]
+    return dict(d, links=links, no=no, expect=expect)
 
 
 def parent(sid, st=None):

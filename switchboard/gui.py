@@ -185,7 +185,8 @@ class Sessions(Gtk.Window):
                                       "Not ticked: your local model suggests words to look for.")
         self.gist_ai.set_active(self.ui.get("gist_ai", True))
         self.gist_ai.set_no_show_all(True)
-        self.gist_ai.connect("toggled", lambda b: (self.ui.__setitem__("gist_ai", b.get_active()), self.save_ui()))
+        self.gist_ai.connect("toggled", lambda b: (self.ui.__setitem__("gist_ai", b.get_active()), self.save_ui(),
+                                                   self.hits and self.gist.get_active() and self.run_gist()))
         self.index_lbl = Gtk.Label()
         self.index_lbl.get_style_context().add_class("sb-dim")
         self.index_lbl.set_line_wrap(True)
@@ -1920,12 +1921,15 @@ class Sessions(Gtk.Window):
         by_root = {}
         for s in self.sessions:
             up = family.ancestors(s["id"], st)
-            root = next((u for u in reversed(up) if u in self.by_id), s["id"]) if up else s["id"]
+            root = up[-1] if up else s["id"]          # even if that oldest part has been binned
             by_root.setdefault(root, []).append(s)
         for members in by_root.values():
             if len(members) < 2:
                 continue
-            head = max(members, key=lambda x: x["mtime"])
+            shown = [m for m in members if not m["archived"]] or members
+            parents = {family.parent(m["id"], st) for m in members}
+            ends = [m for m in shown if m["id"] not in parents] or shown     # continued by none of them
+            head = max(ends, key=lambda x: x["mtime"])      # the latest part leads, even if an earlier one was reopened
             for m in members:
                 out[m["id"]] = (head["mtime"], m is head, len(members))
         self._fam = out
@@ -2040,8 +2044,9 @@ class Sessions(Gtk.Window):
             n, snip = hit
             snip = self._snippet_markup(snip, 220)
             star = "⭐ " if s.get("fav") else ""
-            what = (f"{n}% match" if self.gist.get_active() and self.gist_ai.get_active() else
-                    f"{n} of the words" if self.gist.get_active() else
+            mode = getattr(self, "_hits_mode", "") if self.gist.get_active() else ""
+            what = (f"{n}% match" if mode == "meaning" else
+                    f"{n} of the words" if mode == "words" else
                     f"{n} match{'es' if n != 1 else ''}")
             return (f"<b>{star}{_esc(s['title'])}</b>  <small><span alpha='60%'>{what}</span></small>"
                     f"\n<small>{snip}</small>")
@@ -2219,6 +2224,7 @@ class Sessions(Gtk.Window):
             row[C_TITLE], row[C_WHEN], row[C_SIZE] = s["title"], ago(s["mtime"]), self.size_markup(s)
             row[C_MTIME], row[C_BYTES] = s["mtime"], float(s["size"])
             row[C_TITLE_MK] = self.title_markup(s)
+        self.restyle_families()                       # a part used again may now be the newest
         self.show_details()
         self.build_index_async()                      # so search and Usage have the new words too
 
@@ -2436,15 +2442,27 @@ class Sessions(Gtk.Window):
                 left = meaning.waiting(sessions)
                 found = meaning.find_both(q, extra)
             except Exception as e:
+                meaning.stop()
                 GLib.idle_add(lambda: (self.say(f"❌ search by meaning: {e}"), False)[1])
                 note(f"Search by meaning didn't work: {_esc(str(e))[:120]}")
                 return
+            meaning.stop()                            # done: it closes straight away, freeing the memory
             GLib.idle_add(lambda: (no == self._search_no and self._meaning_found(found, left), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
+    def _show_results(self):
+        """Search results are in the list: show the list, from whichever page you were on."""
+        if self.view_key in ("needs", "today", "usage"):
+            for r in self.nav.get_children():
+                if r.key == "all":
+                    self.nav.select_row(r)
+        elif self.pages.get_visible_child_name() == "chat":
+            self.hide_chat()
+
     def _meaning_found(self, found, left=0):
         top = found[:30]
-        self.hits = {sid: (close, piece if "«" in piece else "«" + " ".join(piece.split())[:200] + "»")
+        self._hits_mode = "meaning"
+        self.hits = {sid: (close, piece if "«" in piece else " ".join(piece.split())[:200])
                      for sid, close, piece in top}
         self._gist_rank = {sid: n for n, (sid, _c, _p) in enumerate(top)}
         self.index_lbl.set_markup(f"<small>{len(top)} session{'s' if len(top) != 1 else ''}, closest in meaning "
@@ -2453,9 +2471,11 @@ class Sessions(Gtk.Window):
         self._restyle_hits()
         self.filter.refilter()
         self.sort.set_sort_column_id(C_MTIME, Gtk.SortType.DESCENDING)
+        self._show_results()
 
     def _gist_found(self, terms, how, found):
         self._gist_terms = terms
+        self._hits_mode = "words"
         top = found[:30]
         self.hits = {sid: (len(t), snip) for sid, t, snip in top}
         self._gist_rank = {sid: n for n, (sid, _t, _s) in enumerate(top)}
@@ -2465,6 +2485,7 @@ class Sessions(Gtk.Window):
         self._restyle_hits()
         self.filter.refilter()
         self.sort.set_sort_column_id(C_MTIME, Gtk.SortType.DESCENDING)
+        self._show_results()
 
     def on_search(self):
         q = self.search.get_text().strip()
@@ -2831,6 +2852,11 @@ class Sessions(Gtk.Window):
         return False
 
     def _sum_update(self, sid, busy, error):
+        if not busy and sid in self.by_id:            # its group and the row's lines follow at once
+            self.refresh_groups()
+            for row in self.store:
+                if row[C_ID] == sid:
+                    row[C_TITLE_MK] = self.title_markup(self.by_id[sid])
         if self.selected_ids() == [sid] and sid in self.by_id:
             s = self.by_id[sid]
             self._sum_shown = (sid, s["size"])
@@ -3822,8 +3848,9 @@ class Sessions(Gtk.Window):
             r = Gtk.ListBoxRow()
             r.pid, r.words = pid, f"{title} {where}".lower()
             l = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, margin=6)
-            l.set_markup(("✓ " if pid == now else "") + f"<b>{_esc(title[:70])}</b>"
-                         + (f"  <small><span alpha='60%'>{_esc(where)}</span></small>" if where else ""))
+            r.mk = f"<b>{_esc(title[:70])}</b>" + (f"  <small><span alpha='60%'>{_esc(where)}</span></small>"
+                                                   if where else "")
+            l.set_markup(("✓ " if pid == now else "") + r.mk)
             r.add(l)
             lst.add(r)
         lst.set_filter_func(lambda r: not find.get_text().strip() or all(
@@ -3837,9 +3864,9 @@ class Sessions(Gtk.Window):
             msg.set_text(f"Not saved: {bad}" if bad else ("Saved: this is now a later part of “"
                                                           + self.by_id[r.pid]["title"][:60] + "”." if r.pid
                                                           else "Saved: not a later part of anything."))
+            linked = family.parent(sid) or ""          # what is really saved now
             for row in lst.get_children():
-                row.get_child().set_markup(("✓ " if row.pid == (r.pid if not bad else now) else "")
-                                           + row.get_child().get_label().lstrip("✓ "))
+                row.get_child().set_markup(("✓ " if row.pid == linked else "") + row.mk)
             self._dst = (0, None)
             self.show_family()
             self.restyle_families()
@@ -4299,6 +4326,7 @@ class Sessions(Gtk.Window):
                 self.live = live_sessions()
                 self.launch([i for i in self._paused if i in self.by_id])
         prog.connect("response", answered)
+        prog.connect("delete-event", lambda *_: (answered(), True)[1])     # the X button = Cancel
         prog.show_all()
 
         if mode == "reopen":
@@ -4333,7 +4361,19 @@ class Sessions(Gtk.Window):
                 expect_closed()                  # closed on purpose: not "lost"
             self._paused = [p["id"] for p in closing]
             for p in closing:
-                ok, msg = close_session(p)
+                if state["cancel"]:                   # stopped half-way: put back what was closed
+                    if mode == "reopen":
+                        disarm_reopen()
+                    done = [x["id"] for x in closing[:closing.index(p)]]
+                    GLib.idle_add(self.say, f"Stopped: reopening the {len(done)} session(s) already closed.")
+                    GLib.idle_add(lambda: (setattr(self, "live", live_sessions()), self.launch(done),
+                                           prog.destroy(), False)[3])
+                    return
+                now = live_sessions().get(p["id"])    # looked at again: it may have changed meanwhile
+                if not now:
+                    ok, msg = True, "already closed"
+                else:
+                    ok, msg = close_session(dict(p, pid=now["pid"], tmux=now.get("tmux", ""), status=now["status"]))
                 lines.append(f"  {'✓' if ok else '•'} {_esc(p['title'][:50])} — {msg}")
                 ui("<b>Closing sessions…</b>\n\n" + "\n".join(lines))
                 GLib.idle_add(self.say, f"  ⏸ {p['title'][:60]} — {msg}")

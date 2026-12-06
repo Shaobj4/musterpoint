@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.8
+
+Reviewed by GPT, Gemini, DeepSeek and Big Pickle (through OpenCode); every finding fixed and tested.
+
+- **The search model closes as soon as a search is done** (it starts again in a third of a second).
+- **Safer typing**: if a session closes while a message is going in, Enter is never pressed (it could
+  have reached a plain command line), and the text is taken back out.
+- **Families**: the latest part leads even if you reopened an earlier one to read it; parts of a binned
+  session stay together; the list follows at once when a session grows.
+- **Describe it**: results show from any page; only the matched words are highlighted; unticking
+  "Search model" searches again with words.
+- **Pause**: the window's X button is the same as Cancel, and stopping half-way reopens the sessions
+  already closed; each session is looked at again just before it is closed.
+- **Summaries**: a new or updated summary updates its group, the counts and the list straight away.
+- **Moving a session**: a refused or failed move leaves its folder record as it was.
+- **Search model**: one start at a time from the window and the helper, never left running after a
+  failed start, numbers from a different model are never mixed in, and a damaged index is rebuilt.
+- **Nothing forgotten by mistake**: if a folder can't be read, search keeps what it knows about it.
+- **Sturdier**: odd entries in Switchboard's own state file or reopen note, a damaged search index on the
+  Usage page, and summary words matched only as whole words.
+- **No guessing what to reopen**: without a list saved before a restart, nothing is offered.
+- **README**: highlights, project status, families, Describe it and Pause all pictures, and the search
+  model's one download noted in Privacy and Security.
+
 ## 0.9.7
 
 - Search by meaning says so, and uses the word search, when Python's numpy isn't installed (found by

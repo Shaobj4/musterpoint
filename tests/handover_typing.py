@@ -8,6 +8,7 @@ from switchboard import core, handover as h
 assert h.DIR.startswith(H)
 h.QUIET = 0
 SOCK = "sbtest8"
+subprocess.run(["tmux", "-L", SOCK, "kill-server"], capture_output=True)   # its own private one, left from a failed try
 real = subprocess.run
 sent = []
 
@@ -77,6 +78,7 @@ pp = int(
     ).stdout
 )
 lv = {"status": "busy", "tmux": "t." + pane, "pid": pp}
+core.live_sessions = lambda: {"t": dict(globals()["lv"], pid=pp)}   # the pretend session counts as open
 print("busy:", h.type_into(lv, "x"))
 lv["status"] = "waiting"
 print("waiting:", h.type_into(lv, "x"))

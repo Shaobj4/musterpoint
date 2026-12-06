@@ -109,7 +109,11 @@ step(100, lambda: nav("usage"))
 step(1800, lambda: shot("usage.png"))
 step(100, lambda: (nav("all"), w.search_btn.set_active(True), w.search.set_text("cookie")))
 step(2200, lambda: shot("search.png"))
-step(100, lambda: (w.search.set_text(""), w.search_btn.set_active(False)))
+step(100, lambda: (w.search.set_text(""), w.gist_ai.set_active(False), w.gist.set_active(True),
+                   w.search.set_text("the one where we sorted the holiday photos into folders")))
+step(300, lambda: w.run_gist())
+step(6000, lambda: shot("describe.png"))
+step(100, lambda: (w.search.set_text(""), w.gist.set_active(False), w.search_btn.set_active(False)))
 step(600, lambda: (w.show_chat(s["id"]), w.chat.files_btn.set_active(True)))
 step(3200, lambda: w.chat.panel.show(W + "/login.md"))
 step(1600, lambda: shot("chat.png"))
@@ -126,6 +130,14 @@ step(800, lambda: (w.hide_chat(), core.update_state(lambda st: st["handovers"].u
                     "why": "it is working"}})), w.show_hands(live)))
 step(1400, lambda: shot("handover.png"))
 step(100, lambda: (core.update_state(lambda st: st["handovers"].clear()), w.show_hands(live)))
+
+
+def pause_window():
+    GLib.timeout_add(1000, lambda: (shot("pause.png", dialog()), dialog().response(Gtk.ResponseType.CANCEL), False)[2])
+    w.on_pause_reboot("pause")
+
+
+step(100, pause_window)
 
 
 def new_session():

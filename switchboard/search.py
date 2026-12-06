@@ -181,8 +181,9 @@ def _update(sessions, progress, clean):
         db = connect()
     known = {sid: (p, off) for sid, p, off in db.execute("SELECT sid, path, offset FROM files")}
     live_ids = {s["id"] for s in sessions}
-    for sid in set(known) - live_ids:                        # binned / gone
-        _forget(db, sid)
+    from . import core
+    for sid in set(known) - live_ids if not core.partial[0] else ():     # binned / gone (not when a
+        _forget(db, sid)                                                  # folder couldn't be read)
     db.commit()
     # copies of other tools' chats are rewritten whole: a new time means read them afresh
     mark = lambda s: s["path"] + (f"#{s['mtime']}#{s['size']}" if s.get("agent") else "")
@@ -280,7 +281,7 @@ def search_any(terms, extra=None, limit=60):
     for sid, text in (extra or {}).items():
         low = text.lower()
         for t in terms:
-            if t in low:
+            if re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", low):     # whole words: "api" is not in "rapid"
                 found.setdefault(sid, {})[t] = found.get(sid, {}).get(t, 0) + 3   # a summary counts more
     import math
     # A word found in few sessions says much more than one found in most of them
@@ -316,8 +317,13 @@ def search_any(terms, extra=None, limit=60):
         t = max(found[sid], key=lambda k: found[sid][k])
         try:
             best_t = max(found[sid], key=lambda k: weight.get(k, 0))     # the most telling word
-            r = db.execute("SELECT snippet(msgs, 3, '«', '»', '…', 14) FROM msgs WHERE msgs MATCH ? AND sid=? "
-                           "ORDER BY rank LIMIT 1", (phrase(best_t), sid)).fetchone()
+            r = None
+            joined = '"' + "".join(re.findall(r"[\w'’]+", best_t)) + '"'
+            for q in dict.fromkeys([phrase(best_t), joined]):    # the way it was written, either way
+                r = db.execute("SELECT snippet(msgs, 3, '«', '»', '…', 14) FROM msgs WHERE msgs MATCH ? AND sid=? "
+                               "ORDER BY rank LIMIT 1", (q, sid)).fetchone()
+                if r:
+                    break
             snips[sid] = " ".join(r[0].split()) if r else ""
         except sqlite3.Error:
             snips[sid] = ""
@@ -326,7 +332,7 @@ def search_any(terms, extra=None, limit=60):
     return [(sid, sorted(found[sid], key=lambda k: -weight.get(k, 0)), snips.get(sid, "")) for sid in best]
 
 
-def usage_by_day(days=30):
+def _usage_by_day(days=30):
     if not os.path.exists(DB):
         return []
     db = reader()
@@ -337,7 +343,14 @@ def usage_by_day(days=30):
     return rows
 
 
-def usage_by_session(days=None):
+def usage_by_day(*a, **k):
+    try:
+        return _usage_by_day(*a, **k)
+    except sqlite3.Error:                         # a damaged index: an empty page, not an error
+        return {} if "usage_by_day" == "usage_by_session" else []
+
+
+def _usage_by_session(days=None):
     if not os.path.exists(DB):
         return {}
     db = reader()
@@ -347,6 +360,13 @@ def usage_by_session(days=None):
     rows = {r[0]: r[1:] for r in db.execute(q, args)}
     db.close()
     return rows
+
+
+def usage_by_session(*a, **k):
+    try:
+        return _usage_by_session(*a, **k)
+    except sqlite3.Error:                         # a damaged index: an empty page, not an error
+        return {} if "usage_by_session" == "usage_by_session" else []
 
 
 def status():

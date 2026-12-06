@@ -186,6 +186,7 @@ class Watcher:
                 return
             n = meaning.refresh(self.sessions, most=40)       # a little at a time, at low priority
             print(time.strftime("%H:%M:%S"), "search model read", n, "sessions", flush=True)
+            meaning.stop()                                    # and closes again straight away
         except Exception as e:
             print(time.strftime("%H:%M:%S"), "search model reading failed:", e, flush=True)
         finally:

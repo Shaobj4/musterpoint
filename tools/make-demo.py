@@ -175,6 +175,39 @@ def other_tools(home, state):
             "Coding", NOW - 50 * 3600)
 
 
+def family_part(home, proj, state):
+    """An earlier part of "Fix the login redirect loop", handed over to it, so families show."""
+    cwd = os.path.join(home, "code", "shopfront")
+    d = os.path.join(proj, folder_key(cwd))          # named the way Claude Code names it
+    os.makedirs(d, exist_ok=True)
+    sid = "6c1f4a2e-9b7d-4e3a-8f21-3d5c7b9a0e14"
+    t = NOW - 30 * 3600
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+    rows = [{"type": "user", "cwd": cwd, "timestamp": iso, "sessionId": sid, "message": {"role": "user",
+             "content": "Safari users keep getting logged out. Can you look at the session handling?"}},
+            {"type": "assistant", "cwd": cwd, "timestamp": iso, "sessionId": sid, "message": {
+                "id": "msg_p1", "role": "assistant", "content": [{"type": "text", "text":
+                "The session cookie is set before the redirect. I have written down everything found so far "
+                "in a handover, so a fresh session can finish it."}]}},
+            {"type": "ai-title", "aiTitle": "Fix the login redirect loop (part 1)", "sessionId": sid}]
+    p = os.path.join(d, sid + ".jsonl")
+    open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows)
+                       + "".join(json.dumps({"type": "padding", "n": n}) + "\n" for n in range(2200)))
+    os.utime(p, (t, t))
+    json.dump({"id": sid, "size": os.path.getsize(p), "mtime": t, "made_at": t + 60, "model": "local model",
+               "seconds": 5.0, "summary": {"about": "First look at Safari logging users out.",
+                                           "done": ["Found where the cookie is set"], "outstanding": [],
+                                           "waiting_on_you": [], "status": "finished", "group": "Coding"}},
+              open(os.path.join(state, "summaries", sid + ".json"), "w"), indent=1)
+    st_path = os.path.join(state, "state.json")
+    st = json.load(open(st_path))
+    child = next(f[:-6] for f in os.listdir(d) if f.endswith(".jsonl") and f[:-6] != sid
+                 and "Fix the login redirect loop" in open(os.path.join(d, f)).read() and
+                 "(part 1)" not in open(os.path.join(d, f)).read())
+    st.setdefault("family", {}).setdefault("links", {})[child] = {"parent": sid, "how": "handover", "when": t + 3600}
+    json.dump(st, open(st_path, "w"), indent=1)
+
+
 def main():
     if "--stop" in sys.argv:
         subprocess.run(["pkill", "-f", "^claude 3600$"])
@@ -265,6 +298,7 @@ def main():
               open(os.path.join(state, "ui.json"), "w"))
     if not os.environ.get("SB_TESTS"):            # the tests count the Claude sessions only
         other_tools(home, state)
+        family_part(home, proj, state)
     print(f"Demo home ready: {home}")
 
 

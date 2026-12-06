@@ -38,7 +38,9 @@ def start():
         capture_output=True,
         text=True,
     ).stdout.split()
-    return pane[0], {"status": "idle", "tmux": "t." + pane[0], "pid": int(pane[1])}
+    me = {"status": "idle", "tmux": "t." + pane[0], "pid": int(pane[1])}
+    core.live_sessions = lambda: {"t": dict(me)}      # the pretend session counts as open
+    return pane[0], me
 
 
 try:

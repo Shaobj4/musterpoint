@@ -13,10 +13,25 @@ See which ones need you, what each was doing, and get back to any of them in one
 <p align="center"><i>Linux (GTK). Free and open source (MIT). Not made by, or connected with, Anthropic, OpenAI or any
 other company whose tools it works with.</i></p>
 
-![Switchboard in 21 seconds](docs/demo.gif)
+![Switchboard in 25 seconds](docs/demo.gif)
 
 **Install:** `curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash`
 ([what it does](#install)) · **Try it first with made-up sessions:** `tools/demo.sh`
+
+## Highlights
+
+- 🗂 **Seven tools, one list.** Claude Code, Codex, OpenCode, Goose, Qwen Code, Crush and Aider, with what
+  each session is doing right now, which ones need you, and how full they are.
+- 🔎 **Find anything, even when you've forgotten the words.** Search every conversation, or just describe
+  what you were doing: a small model on your own computer finds the sessions that mean the same.
+- 🤝 **Never lose the thread.** A full session hands over to a fresh one with everything written down, and
+  the parts of a long piece of work stay together as one family in the list.
+- ⏳ **Answer from one place.** Every question your sessions are waiting on, in one page; answer it there,
+  or say "I did it" and let the session check.
+- ⏸ **Stop for the day, carry on tomorrow.** Pause every session cleanly, restart if you like, and reopen
+  the lot with one click.
+- 📱 **From your phone too**, over your own private network, with a passcode.
+- 🔒 **Private by design.** It reads the tools' own files and keeps everything on your computer.
 
 ## Why
 
@@ -37,7 +52,7 @@ shoulder when a session needs you. It only reads each tool's own files: it never
 | Alerts when it needs you or has finished | ✅ | – |
 | Answer in place, send a message, hand over to a fresh session | ✅ | – |
 | Phone page and Remote Control | ✅ | – |
-| Bin, archive, move to another folder, fork | ✅ | – |
+| Bin, archive their files to another drive, move to another folder, fork | ✅ | – |
 
 The tools Switchboard can't type into yet are read from their own files, so nothing is sent to them.
 
@@ -82,11 +97,15 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 **Make it yours**
 - 51 themes, some like paper, three layouts, three sizes of text.
 
-| Needs you | Today |
+![Every session in one list, with families](docs/screenshots/main.png)
+
+| Describe it: search by meaning | Needs you |
 |---|---|
-| ![Needs you](docs/screenshots/needs.png) | ![Today](docs/screenshots/today.png) |
-| **Search** | **Usage** |
-| ![Search](docs/screenshots/search.png) | ![Usage](docs/screenshots/usage.png) |
+| ![Describe it](docs/screenshots/describe.png) | ![Needs you](docs/screenshots/needs.png) |
+| **Search inside every conversation** | **Today** |
+| ![Search](docs/screenshots/search.png) | ![Today](docs/screenshots/today.png) |
+| **Pause all** | **Usage** |
+| ![Pause all](docs/screenshots/pause.png) | ![Usage](docs/screenshots/usage.png) |
 
 | Chat, with the files it made | Pick up the next step |
 |---|---|
@@ -113,7 +132,7 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 - Optional: a local model server for summaries, the Needs-you list and the digest
   (see below). Everything else works without one.
 - Optional, for search by meaning: llama.cpp's `llama-server` and Python's numpy (`python3-numpy`). The
-  small search model itself is downloaded the first time you use it.
+  small search model (146 MB) is downloaded the first time you use it, after you say yes.
 
 ## Install
 
@@ -177,12 +196,14 @@ Switchboard:
 | `own_server_bin`, `own_server_model`, `own_server_port` | Optional llama-server to start on demand. |
 | `own_server_device` | `gpu` (default, fast) or `cpu` (normal memory, leaves the graphics card free). |
 | `claude_bin` | Full path of Claude Code's program, if it isn't found (the installer fills it in). |
+| `claude_links` | `browser` (default) or `app`: where *Show in the Claude app* opens a phone-connected session. |
 | `remote_control` | `true` (default): sessions open with Remote Control on, so they appear in the Claude app. |
 | `terminal` | `auto`, or one of gnome-terminal, ptyxis, konsole, xfce4-terminal, kitty, alacritty, wezterm, ghostty, foot, kgx, tilix, mate-terminal. |
 | `todo_file` | A Markdown file for "send to my to-do list" (adds `- [ ] item`). |
 | `whisper_bin`, `whisper_model` | Optional voice input: a whisper.cpp `whisper-cli` program and a `.bin` model. |
 | `phone_port` | Port for the phone page (default 8788; the page is off until you switch it on). |
 | `whisper_device` | `cpu` (default, leaves the graphics card alone) or `gpu`. |
+| `meaning_model`, `meaning_port` | Search by meaning: where the small model's file is (default: downloaded into `~/.local/share/switchboard/models`) and the port it runs on while searching (8094). |
 | `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/switchboard/archive`; can be another drive). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
@@ -208,18 +229,26 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
   types when the session is idle and its input box is empty, so it never answers a
   question or adds to something you're typing.
 - The background helper (`switchboard --watch`, started at login) watches session
-  status every 2 seconds for alerts, keeps summaries and the search index fresh, and
-  writes the morning digest. Automatic summaries pause while an NVIDIA graphics card is
+  status every 2 seconds for alerts, keeps the search index fresh, summarises new sessions,
+  and writes the morning digest. An existing summary is kept until you press **Update summary**
+  (or tick *Update old summaries by themselves*). Summaries wait while an NVIDIA graphics card is
   busy (a game, say).
+- **Search by meaning** turns each piece of each conversation into a list of numbers with a small model
+  (nomic-embed-text), so that pieces about the same thing get similar numbers; your description is
+  turned into numbers the same way, and the closest win, blended with a plain match on your own words.
+  The model runs on the processor at low priority, starts when needed (a third of a second) and closes
+  as soon as it has finished. Each session is read once; after that only what is new.
 
 ## Privacy and safety
 
 - Sessions open with Claude Code's Remote Control on, so you can reach them from your phone
   through Anthropic. Set `remote_control` to `false` to switch that off.
-- **Switchboard itself sends nothing out.** No telemetry, no accounts, no network calls except
-  to the local model server you configure. Messages, answers, checks and handovers you send go to
-  your Claude sessions, and so to Anthropic, like anything you type there. (If you point `llm_url` at another computer,
-  conversation text is sent there over plain HTTP: keep it on your own network.)
+- **Switchboard itself sends nothing out.** No telemetry, no accounts. Its only network calls are to the
+  local model server you configure and, once and only if you say yes, the download of the small search
+  model from Hugging Face (checked against its published fingerprint). What you search for never leaves
+  your computer. Messages, answers, checks and handovers you send go to your Claude sessions, and so to
+  Anthropic, like anything you type there. (If you point `llm_url` at another computer, conversation text
+  is sent there over plain HTTP: keep it on your own network.)
 - The reader shows conversations with page scripts off, no images loaded, raw HTML shown
   as text, and links opening in your normal browser, because conversations can contain
   text from web pages.
@@ -237,6 +266,15 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 - The phone page needs Tailscale and is new; it has had little real-world use.
 - Tested on one setup (Linux Mint, Cinnamon, X11). Reports from other desktops are
   very welcome.
+
+## Project status
+
+Young and moving fast: first released on 29 November 2026, and used every day by its author to run a
+dozen or so sessions at a time. Every change runs **[the tests](tests/)** (more than 40 scripts, each in
+its own made-up home folder) on GitHub, and the code has been reviewed by several AI models from
+different companies (Claude, Codex, and Kimi, GPT, Gemini and DeepSeek through OpenCode), each working on
+a sealed, read-only copy. Tested on Linux Mint with Cinnamon on X11; other desktops, Wayland and the
+Fedora and Arch install commands are untested. Bug reports are very welcome.
 
 ## Command line
 
@@ -263,11 +301,12 @@ Each test gets its own made-up home folder. Your sessions, settings and tmux are
 ## Contributing
 
 Issues and pull requests are welcome, especially support for other desktops and
-terminals, and fixes when Claude Code changes its files.
+terminals, more tools, and fixes when a tool changes its files.
 
 ## Licence
 
 [MIT](LICENSE). Built with Claude Code.
 
-"Claude" and "Claude Code" are trademarks of Anthropic, PBC. This project is not
-affiliated with, endorsed by or sponsored by Anthropic.
+"Claude" and "Claude Code" are trademarks of Anthropic, PBC; "Codex" belongs to OpenAI; the other
+tools' names belong to their owners. This project is not affiliated with, endorsed by or sponsored by
+any of them.

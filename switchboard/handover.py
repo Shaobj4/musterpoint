@@ -118,7 +118,11 @@ def _type(lv, pane, text):
     if not core._wait(arrived, 6):                    # a busy screen can be slow to draw it
         return False, "the text didn't arrive whole, so Enter was not pressed; look at its window"
     now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
-    if now and (now["status"] in core.WORKING or now["status"] == "waiting"):
+    if now is None or not core._owns(pane, lv["pid"]):
+        # it closed while the text went in: Enter could now reach a plain command line
+        subprocess.run(["tmux", "send-keys", "-t", pane, "C-u"])        # take the text back out
+        return False, "it closed while the text was going in, so Enter was not pressed"
+    if now["status"] in core.WORKING or now["status"] == "waiting":
         return False, ("it started something else while the text was going in, so Enter was not "
                        "pressed; look at its window")
     r = subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])

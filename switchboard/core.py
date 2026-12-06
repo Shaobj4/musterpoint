@@ -374,6 +374,9 @@ def is_small(s):
     return s["size"] < SMALL and s.get("agent", "claude") == "claude"
 
 
+partial = [False]                    # True when the last list missed a folder it couldn't read
+
+
 def all_sessions():
     """Every conversation on disk, newest first. Uses a cache so only files that
     changed since last time are read again."""
@@ -384,6 +387,7 @@ def all_sessions():
     except (OSError, ValueError):
         cache = {}
     fresh, out = {}, []
+    partial[0] = False
     homes = load_homes()
     places = [(PROJECTS, folder, False) for folder in
               (os.listdir(PROJECTS) if os.path.isdir(PROJECTS) else [])]
@@ -397,6 +401,7 @@ def all_sessions():
         try:
             names = os.listdir(d)
         except OSError:
+            partial[0] = True                        # some sessions are missing from this list
             continue
         for n in names:
             if not n.endswith(".jsonl") or not SESSION_ID.match(n[:-6]):
@@ -685,7 +690,7 @@ def before_reboot(sessions):
     """The sessions to bring back after a reboot, and how we know.
 
     Best: the list saved while they were open (if saved before this boot).
-    Fallback: conversations that were active in the 6 hours before this boot.
+    With no list saved before this start, nothing is offered.
     """
     bt = boot_time()
     for path in (OPEN_SET, PREV_SET):
@@ -698,11 +703,9 @@ def before_reboot(sessions):
                 return ids, f"open before the reboot (saved {when})"
         except (OSError, ValueError, KeyError):
             continue
-    if not any(os.path.exists(p) for p in (OPEN_SET, PREV_SET)):
-        return [], "nothing was saved yet"            # the first start: nothing to reopen
-    ids = [s["id"] for s in sessions if bt - 6 * 3600 <= s["mtime"] <= bt
-           and not is_small(s)]
-    return ids, "active in the 6 hours before this boot (no saved list)"
+    # No list saved before this start: offer nothing, rather than guess (a guess offered
+    # sessions that had simply been used that evening)
+    return [], "nothing was saved before this start"
 
 
 # ---- opening ------------------------------------------------------------------
@@ -1262,23 +1265,24 @@ def rehome(s, new_cwd, live=None):
             return False, "already there"
         remember(new_cwd)
         return True, f"now belongs to {short_dir(new_cwd)}"
-    try:                                             # first: a crash after the move still finds it
-        before = remember(new_cwd)
-    except OSError as e:
-        return False, f"couldn't move it ({_reason(e)}); nothing moved"
+
     moves = [(s["path"], os.path.join(new_dir, os.path.basename(s["path"])))]
     side = s["path"][:-len(".jsonl")]
     if os.path.isdir(side):
         moves.append((side, os.path.join(new_dir, os.path.basename(side))))
     if any(os.path.lexists(dst) for _src, dst in moves):
         return False, "a session with that id is already in the new folder; nothing moved"
+    try:                                             # first: a crash after the move still finds it
+        before = remember(new_cwd)
+    except OSError as e:
+        return False, f"couldn't move it ({_reason(e)}); nothing moved"
     done = []
     try:
         os.makedirs(new_dir, exist_ok=True)
         for src, dst in moves:
-            before = len(done)
+            n = len(done)
             _place(src, dst, lambda s=src, d=dst: done.append((s, d)))   # across drives: noted first
-            if len(done) == before:
+            if len(done) == n:
                 done.append((src, dst))
     except OSError as e:
         stuck = []
@@ -1795,6 +1799,8 @@ def load_state():
                      ("alerts", {"needs": True, "finished": True})):
         if not isinstance(st.get(k), type(empty)):
             st[k] = empty
+    st["claims"] = {k: c for k, c in st["claims"].items() if isinstance(c, dict) and isinstance(c.get("sid"), str)
+                    and isinstance(c.get("item"), str) and isinstance(c.get("state"), str)}
     return st
 
 
@@ -2654,6 +2660,13 @@ def autoreopen(dry=False, wait_secs=180):
             rec = json.load(fh)
     except (OSError, ValueError):
         return "nothing to reopen"
+    if not isinstance(rec, dict):
+        return "nothing to reopen"
+    rec["sessions"] = [x for x in rec.get("sessions") or [] if isinstance(x, dict)
+                       and isinstance(x.get("id"), str) and isinstance(x.get("cwd", ""), str)]
+    for x in rec["sessions"]:
+        x.setdefault("cwd", HOME)
+        x.setdefault("title", x["id"][:8])
     if this_boot(rec.get("boot")) and not dry:
         return "same boot as the pause (no reboot happened); left the note in place"
     want = [x for x in rec["sessions"] if x["id"] not in live_sessions()]
