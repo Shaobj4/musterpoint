@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.11
+
+- **A fallback when a session answers "Prompt is too long".** A session that is completely full can't
+  take even the handover request. Switchboard now notices that answer and, by itself, has a fresh session
+  write the handover from the saved conversation; part 2 then opens as usual. No more waiting for a
+  handover that can never come.
+
 ## 0.9.10
 
 - **A session too full to write its own handover can still be handed over.** The Hand over window has a

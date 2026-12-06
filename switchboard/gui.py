@@ -3830,6 +3830,22 @@ class Sessions(Gtk.Window):
         self.ask_handovers(live)
         for sid, h in load_state()["handovers"].items():
             s = self.by_id.get(sid)
+            if s and not h.get("failed") and h.get("phase") == "" and h.get("asked") \
+                    and not handover.ready(h["path"])[0] and handover.said_too_long(s["path"], h["asked"]):
+                # too full to take even the request: a fresh session writes it instead
+                done = []
+
+                def switch(st, sid=sid):
+                    e = st["handovers"].get(sid)
+                    if e and e.get("phase") == "" and not e.get("failed"):
+                        e.update(phase="rescue", check=False)
+                        done.append(1)
+                update_state(switch)
+                if done:
+                    self.say(f"  🛟 {s['title'][:50]} answered “Prompt is too long”: it is too full to write "
+                             "its handover, so a fresh session will write it from the saved conversation")
+                    self.hand_rescue(sid)
+                continue
             if h.get("phase") == "opening":           # Switchboard stopped while opening part 2
                 if time.time() - h.get("asked", 0) > 120:
                     update_state(lambda st, sid=sid: st["handovers"].get(sid, {}).update(

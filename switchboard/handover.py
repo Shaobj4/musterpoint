@@ -309,6 +309,41 @@ def start_check(s, path, start_session=None):
 FULL = 90                         # % of its context used: too full to write its own handover
 
 
+def said_too_long(path, since):
+    """Did the session answer "Prompt is too long" (too full to take even one more message)
+    after since (a time)? Read from the end of its transcript."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 512 * 1024))
+            lines = fh.read().splitlines()
+    except OSError:
+        return False
+    for raw in reversed(lines):
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("type") != "assistant" or e.get("isSidechain"):
+            continue
+        if e.get("apiError") != "prompt_too_long":
+            return False                              # its last answer was a real one
+        try:
+            t = calendar_utc(str(e.get("timestamp", "")))
+        except (ValueError, OverflowError):
+            return False
+        return t >= since - 120                       # (asked is noted a moment after it answers)
+    return False
+
+
+def calendar_utc(ts):
+    """Seconds since 1970 for a transcript time such as 2026-12-06T16:53:30.304Z."""
+    import calendar
+    return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
 def rescue_text(path, export):
     return (f"A session is too full to write its own handover, so you will write it for it. Its whole "
             f"conversation, as text, is in {export}: it is long, so read it piece by piece, from start "

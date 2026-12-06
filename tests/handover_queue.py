@@ -272,6 +272,26 @@ def b():
     assert len(rescued) == 3
     w.hand_stop(s["id"])
     opt["rescue"] = False
+    # asked the usual way, it answers "Prompt is too long": a fresh session takes over by itself
+    h.start_rescue = lambda s, p, **k: (rescued.append(p), (True, "opened"))[1]
+    answer[0] = (True, "asked")
+    live[s["id"]] = mk()
+    time.sleep(1.1)
+    w.on_handover()
+    pump()
+    assert hs()[s["id"]]["phase"] == "", hs()
+    import json as _j
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    open(s["path"], "a").write(_j.dumps({"type": "assistant", "timestamp": stamp, "apiError": "prompt_too_long",
+                                        "isApiErrorMessage": True, "message": {"model": "<synthetic>",
+                                        "content": [{"type": "text", "text": "Prompt is too long"}]}}) + "\n")
+    n = len(rescued)
+    tick()
+    assert len(rescued) == n + 1 and hs()[s["id"]]["phase"] == "rescue", hs()
+    tick()
+    assert len(rescued) == n + 1, "switched once only"
+    assert h.said_too_long(s["path"], time.time() + 3600) is False, "an older answer doesn't count"
+    w.hand_stop(s["id"])
     print("ALL PASSED")
     os._exit(0)
 
