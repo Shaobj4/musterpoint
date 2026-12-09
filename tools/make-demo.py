@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build a fake home folder full of made-up AI coding sessions (Claude Code, plus a few from
 Codex, Qwen Code and Aider), for screenshots
-and for trying Switchboard without touching real data.
+and for trying Musterpoint without touching real data.
 
     python3 tools/make-demo.py demo-home
-    HOME=$PWD/demo-home bin/switchboard
+    HOME=$PWD/demo-home bin/musterpoint
 
 Everything here is fictional. Three sessions are shown as "open" by starting
 harmless placeholder processes named "claude" (they just sleep, and stop by
@@ -117,7 +117,7 @@ def other_tools(home, state):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import re
     space = re.search(r'^SPACE = uuid\.UUID\("([0-9a-f-]+)"\)', open(os.path.join(
-        sys.path[0], "switchboard", "agents.py")).read(), re.M)[1]
+        sys.path[0], "musterpoint", "agents.py")).read(), re.M)[1]
     ours = lambda agent, real: str(uuid.uuid5(uuid.UUID(space), f"{agent}:{real}"))
 
     def summary(sid, about, done, group, t):
@@ -218,15 +218,15 @@ def main():
     home = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "demo-home")
     proj = os.path.join(home, ".claude", "projects")
     live = os.path.join(home, ".claude", "sessions")
-    state = os.path.join(home, ".local", "state", "switchboard")
+    state = os.path.join(home, ".local", "state", "musterpoint")
     for d in (proj, live, os.path.join(state, "summaries"), os.path.join(state, "digests"),
-              os.path.join(home, ".config", "switchboard")):
+              os.path.join(home, ".config", "musterpoint")):
         os.makedirs(d, exist_ok=True)
     todo = os.path.join(home, "todo.md")
     open(todo, "w").write("# To do\n\n")
     json.dump({"user_name": "Sam", "llm_url": "http://127.0.0.1:59999", "todo_file": todo,
                "demo": os.environ.get("SB_TESTS") is None},
-              open(os.path.join(home, ".config", "switchboard", "config.json"), "w"), indent=2)
+              open(os.path.join(home, ".config", "musterpoint", "config.json"), "w"), indent=2)
     st = {"names": {}, "fav": [], "archived": [], "group": {}, "dismissed": {},
           "alerts": {"needs": True, "finished": True}}
     digest_done, digest_wait = [], []

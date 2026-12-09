@@ -3,7 +3,7 @@ import os, sys, json, time, threading, shutil
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, search, agents as a, handover as h
+from musterpoint import core, search, agents as a, handover as h
 
 # 1 one lock for messages and phone switching
 core.live_sessions = lambda *x, **k: {
@@ -66,8 +66,8 @@ importlib.reload(core)
 a.live = lambda: {"x": {"kind": "agent"}}
 assert core.live_sessions() == {"x": {"kind": "agent"}}
 # 4 links
-from switchboard.reader import Reader
-import switchboard.reader as rd
+from musterpoint.reader import Reader
+import musterpoint.reader as rd
 
 got = []
 rd.Gtk.show_uri_on_window = lambda w, u, t: got.append((w, u))

@@ -1,4 +1,4 @@
-"""Command-line side of Switchboard (switchboard --list, --snapshot ...)."""
+"""Command-line side of Musterpoint (musterpoint --list, --snapshot ...)."""
 
 import json
 import sys

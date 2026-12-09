@@ -14,7 +14,7 @@ import tempfile
 import time
 
 LOCKS = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-                     "switchboard")
+                     "musterpoint")
 BOX = re.compile(r"^(\s*[-*]\s*\[)([ xX])(\]\s*)(.*)$")
 DEFAULT = re.compile(r"\bdefault\b(?:\s+is)?\s*[:=]\s*([^)\n]+)", re.I)
 UNCHECKED = "not checked yet"

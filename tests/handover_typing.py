@@ -3,7 +3,7 @@ import os, sys, json, glob, time, subprocess
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, handover as h
+from musterpoint import core, handover as h
 
 assert h.DIR.startswith(H)
 h.QUIET = 0

@@ -117,15 +117,15 @@ def prints():
         p: hashlib.sha256(open(p, "rb").read()).hexdigest()
         for r, _, fs in os.walk(H)
         for p in [os.path.join(r, f) for f in fs]
-        if "/state/switchboard/" not in p
+        if "/state/musterpoint/" not in p
         and any(x in p for x in ("/goose/", "/.qwen/", "/.crush/", "/crush/", ".aider"))
     }
 
 
 before = prints()
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, agents as a, search, handover as h
-from switchboard.badges import badge, LOOK
+from musterpoint import core, agents as a, search, handover as h
+from musterpoint.badges import badge, LOOK
 
 assert a.GOOSE_DB.startswith(H) and a.QWEN.startswith(H)
 a.FOLDERS.add(proj)

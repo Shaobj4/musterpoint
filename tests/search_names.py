@@ -3,7 +3,7 @@ import os, sys, json
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, search
+from musterpoint import core, search
 
 gh = "ghp_" + "Ab3" * 12
 tl = core._tool_line("Bash", {"command": "echo " + "y" * 135 + " " + gh})

@@ -6,8 +6,8 @@ os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import core, agents as a, handover as h
+import musterpoint.gui as g
+from musterpoint import core, agents as a, handover as h
 from gi.repository import Gtk
 
 live = {}

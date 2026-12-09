@@ -1,4 +1,4 @@
-"""The background helper (switchboard --watch), started at login.
+"""The background helper (musterpoint --watch), started at login.
 
 Every 2 seconds it looks at which Claude sessions are running and what they are
 doing (Claude writes that to ~/.claude/sessions/<pid>.json), and:
@@ -33,7 +33,7 @@ def stop():
         pid = int(open(PIDFILE).read())
         with open(f"/proc/{pid}/cmdline", "rb") as fh:
             cmd = fh.read()
-        if b"--watch" not in cmd or b"switchboard" not in cmd:
+        if b"--watch" not in cmd or (b"musterpoint" not in cmd and b"switchboard" not in cmd):
             return "no helper running"
         os.kill(pid, signal.SIGTERM)
         return f"stopped the helper (process {pid})"
@@ -74,7 +74,7 @@ def notify(title, body, s, lv, urgent=False):
     print(time.strftime("%H:%M:%S"), "alert:", title, "|", body, flush=True)
 
     def run():
-        cmd = ["notify-send", "-a", "Switchboard", "-i", ICON,
+        cmd = ["notify-send", "-a", "Musterpoint", "-i", ICON,
                "-A", "show=Show"]
         if urgent:
             cmd += ["-u", "critical"]
@@ -263,7 +263,7 @@ class Watcher:
             return
         with open(PIDFILE, "w") as fh:
             fh.write(str(os.getpid()))
-        print(time.strftime("%H:%M:%S"), "Switchboard helper started", flush=True)
+        print(time.strftime("%H:%M:%S"), "Musterpoint helper started", flush=True)
         self.refresh_sessions(force=True)
         threading.Thread(target=self.summariser, daemon=True).start()
         n = 0

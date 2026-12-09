@@ -8,9 +8,9 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import core, search, activity
-from switchboard.reader import build_html
+import musterpoint.gui as g
+from musterpoint import core, search, activity
+from musterpoint.reader import build_html
 from gi.repository import Gtk, Gdk
 
 g.live_sessions = lambda *a, **k: {}
@@ -70,7 +70,7 @@ def check(side):
     assert alloc + 2 >= need, f"cut off: {alloc} wide but needs {need}"
     assert alloc < 420, f"wraps instead of staying wide: {alloc}"
     shot("narrow.png")
-    from switchboard.reader import Reader
+    from musterpoint.reader import Reader
     r = Reader(w, s)
     r.set_accept_focus(False)
     r.show_all()

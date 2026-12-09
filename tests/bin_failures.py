@@ -3,7 +3,7 @@ import os, sys, json, errno, shutil, time, hashlib, subprocess
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core as c
+from musterpoint import core as c
 
 assert c.CLAUDE_DIR.startswith(H) and c.BIN.startswith(H)
 core_live = lambda: {}
@@ -198,7 +198,7 @@ rr = subprocess.run
 subprocess.run = lambda a, *k, **w: (
     subprocess.CompletedProcess(a, 0, "", "") if a[0] == "tmux" else rr(a, *k, **w)
 )
-c.focus_session({"title": "x"}, {"tmux": "switchboard:@2.%5", "name": "n"})
-assert got[-1][-1] == "switchboard:@2.%5", got
+c.focus_session({"title": "x"}, {"tmux": "musterpoint:@2.%5", "name": "n"})
+assert got[-1][-1] == "musterpoint:@2.%5", got
 subprocess.run = rr
 print("ALL PASSED")

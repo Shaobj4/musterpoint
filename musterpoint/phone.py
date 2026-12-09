@@ -156,7 +156,7 @@ class Site:
 
 def page(body):
     return ("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport "
-            f"content='width=device-width,initial-scale=1'><title>Switchboard</title><style>{CSS}"
+            f"content='width=device-width,initial-scale=1'><title>Musterpoint</title><style>{CSS}"
             f"</style><main>{body}</main></html>")
 
 
@@ -164,14 +164,14 @@ E = lambda t: html.escape(str(t), quote=True)
 
 
 def sign_in_page(msg=""):
-    return page(f"<h2>Switchboard</h2><p class=w>{E(msg)}</p><form method=post action=/in>"
+    return page(f"<h2>Musterpoint</h2><p class=w>{E(msg)}</p><form method=post action=/in>"
                 "<input type=password name=code placeholder=Passcode autocomplete=current-password "
                 "autofocus><button>Sign in</button></form>")
 
 
 def list_page(site, me, view, q, msg):
     st, live = core.load_state(), core.live_sessions()
-    out = ["<h2>Switchboard</h2><nav><a href='/'>Sessions</a><a href='/?v=needs'>Needs you</a>"
+    out = ["<h2>Musterpoint</h2><nav><a href='/'>Sessions</a><a href='/?v=needs'>Needs you</a>"
            f"<form method=post action=/out><input type=hidden name=f value='{E(me['form'])}'>"
            "<button>Sign out</button></form></nav>"]
     if msg:
@@ -211,7 +211,7 @@ def list_page(site, me, view, q, msg):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version, sys_version, timeout = "Switchboard", "", 15
+    server_version, sys_version, timeout = "Musterpoint", "", 15
     protocol_version = "HTTP/1.0"
 
     def log_message(self, *_a):
@@ -324,7 +324,7 @@ def serve(address, port, site):
 
 
 PIDFILE = os.path.join(core.STATE, "phone.pid")
-AUTOSTART = os.path.join(core.HOME, ".config", "autostart", "switchboard-phone.desktop")
+AUTOSTART = os.path.join(core.HOME, ".config", "autostart", "musterpoint-phone.desktop")
 
 
 def start_at_login(on):
@@ -336,8 +336,8 @@ def start_at_login(on):
             pass
         return
     os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
-    core.atomic_write(AUTOSTART, "[Desktop Entry]\nType=Application\nName=Switchboard phone page\n"
-                      f'Exec="{core.SELF}" --phone-page\nIcon=switchboard\nTerminal=false\n'
+    core.atomic_write(AUTOSTART, "[Desktop Entry]\nType=Application\nName=Musterpoint phone page\n"
+                      f'Exec="{core.SELF}" --phone-page\nIcon=musterpoint\nTerminal=false\n'
                       "NoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
 
 
@@ -356,7 +356,7 @@ def stop():
             pid = int(fh.read())
         with open(f"/proc/{pid}/cmdline", "rb") as fh:
             cmd = fh.read()
-        if b"--phone-page" not in cmd or b"switchboard" not in cmd:
+        if b"--phone-page" not in cmd or (b"musterpoint" not in cmd and b"switchboard" not in cmd):
             return "the phone page isn't running"
         os.kill(pid, signal.SIGTERM)
         return f"stopped the phone page (process {pid})"
@@ -365,7 +365,7 @@ def stop():
 
 
 def main():
-    """Keep the page running while it's switched on (switchboard --phone-page)."""
+    """Keep the page running while it's switched on (musterpoint --phone-page)."""
     core._private_dir(core.STATE)
     lock = open(os.path.join(core.STATE, "phone.lock"), "w")
     try:
@@ -375,7 +375,7 @@ def main():
         return
     core.atomic_write(PIDFILE, str(os.getpid()), 0o600)
     if not settings().get("hash") or not settings().get("on"):
-        print("The phone page is off. Switch it on in Switchboard's menu.")
+        print("The phone page is off. Switch it on in Musterpoint's menu.")
         return
     srv = None
     while settings().get("on"):

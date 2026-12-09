@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import phone as p, core, handover as h, search
+import musterpoint.gui as g
+from musterpoint import phone as p, core, handover as h, search
 from gi.repository import Gtk
 
 g.live_sessions = lambda *a, **k: {}
@@ -20,7 +20,7 @@ os.chmod(fake + "/tailscale", 0o755)
 p.set_passcode("long enough")
 p.switch(True)
 env = dict(os.environ, PATH=fake + ":" + os.environ["PATH"])
-B = ["python3", "-B", os.environ["SB_CODE"] + "/bin/switchboard"]
+B = ["python3", "-B", os.environ["SB_CODE"] + "/bin/musterpoint"]
 x = subprocess.Popen(B + ["--phone-page"], env=env, stdout=subprocess.DEVNULL)
 time.sleep(4)
 assert x.poll() is None

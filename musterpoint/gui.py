@@ -1,4 +1,4 @@
-"""The Switchboard window."""
+"""The Musterpoint window."""
 
 import json
 import os
@@ -133,7 +133,7 @@ def _load_ui():
 class Sessions(Gtk.Window):
 
     def __init__(self, view=None):
-        super().__init__(title="Switchboard")
+        super().__init__(title="Musterpoint")
         self._start_view = view
         self.sessions, self.live, self.by_id = [], {}, {}
         self.needs_note = ""                         # what the last button on Needs you did
@@ -251,7 +251,7 @@ class Sessions(Gtk.Window):
         GLib.timeout_add_seconds(5, self.tick)
 
     def apply_theme(self, name, refresh=True):
-        """Repaint Switchboard in one of the built-in themes, or follow the desktop."""
+        """Repaint Musterpoint in one of the built-in themes, or follow the desktop."""
         global GREEN, PURPLE, AMBER, RED
         screen = Gdk.Screen.get_default()
         if self._prov:
@@ -382,7 +382,7 @@ class Sessions(Gtk.Window):
                ("sidebar", "Sidebar", "Almost nothing on top: the menu sits at the bottom left.")]
 
     def build_header(self):
-        self.header = Gtk.HeaderBar(show_close_button=True, title="Switchboard")
+        self.header = Gtk.HeaderBar(show_close_button=True, title="Musterpoint")
         self.set_titlebar(self.header)
         self.search_btn = Gtk.ToggleButton()
         self.search_btn.set_tooltip_text("Search   Ctrl+F")
@@ -2212,7 +2212,7 @@ class Sessions(Gtk.Window):
         small = [s for s in self.sessions if is_small(s) and not s["archived"] and s["id"] not in self.live]
         text = ""
         if not self.sessions:
-            text = (f"No sessions yet. Switchboard looks in {short_dir(PROJECTS)}. Press New to start one."
+            text = (f"No sessions yet. Musterpoint looks in {short_dir(PROJECTS)}. Press New to start one."
                     if not no_claude() else no_claude())
         elif small and not self.show_small.get_active() and self.view_key == "all":
             text = (f"{len(small)} very short session{'s are' if len(small) != 1 else ' is'} not shown. "
@@ -3276,7 +3276,7 @@ class Sessions(Gtk.Window):
         if allarch:
             add("Unarchive", self.on_archive, True)
         else:
-            add("🗄 Archive (hide in Switchboard)", self.on_archive, bool(ids))
+            add("🗄 Archive (hide in Musterpoint)", self.on_archive, bool(ids))
             add("🗄 Archive and move its files out of Claude's list…", self.on_archive_files,
                 bool(ids) and cl, why=oc)
         m.append(Gtk.SeparatorMenuItem())
@@ -3456,7 +3456,7 @@ class Sessions(Gtk.Window):
         one = Gtk.RadioButton.new_with_label_from_widget(None, "Do it all for me")
         box.add(one)
         l1 = label(f"<small>The session {how} to write a full handover. Then part 2 opens, told to read it "
-                   "and the old conversation, and waits for you. Keep Switchboard open until it appears.</small>")
+                   "and the old conversation, and waits for you. Keep Musterpoint open until it appears.</small>")
         l1.set_margin_start(26)
         chk = Gtk.CheckButton(label="Have a fresh session check the handover first")
         chk.set_active(self.check_hand.get_active())
@@ -3651,7 +3651,7 @@ class Sessions(Gtk.Window):
             return (f"⏳ {t}: waiting. It is asking you something in its window: answer it there, "
                     f"then it will be asked for its handover.{waited}", [now, stop])
         if h.get("why") == handover.UNSENT:
-            return (f"⚠ {t}: an earlier handover request from Switchboard is still in the session's "
+            return (f"⚠ {t}: an earlier handover request from Musterpoint is still in the session's "
                     "input box, unsent. Clear it, and the session is asked again.",
                     [("Clear it and ask again", lambda: self.hand_unsent(sid, False)), stop])
         return (f"⏳ {t}: about to be asked for its handover"
@@ -3846,10 +3846,10 @@ class Sessions(Gtk.Window):
                              "its handover, so a fresh session will write it from the saved conversation")
                     self.hand_rescue(sid)
                 continue
-            if h.get("phase") == "opening":           # Switchboard stopped while opening part 2
+            if h.get("phase") == "opening":           # Musterpoint stopped while opening part 2
                 if time.time() - h.get("asked", 0) > 120:
                     update_state(lambda st, sid=sid: st["handovers"].get(sid, {}).update(
-                        failed="Switchboard stopped while opening part 2. Look for it first; "
+                        failed="Musterpoint stopped while opening part 2. Look for it first; "
                                "if it isn't there, try again", stage="open", phase=""))
                 continue
             if not s or h.get("failed") or h.get("phase") == "queued" or (
@@ -3935,7 +3935,7 @@ class Sessions(Gtk.Window):
         box.add(label(f"<b>{_esc(s['title'][:80])}</b>"))
         go, picks = None, []
         if not steps:
-            box.add(label("Its last message doesn't name a next step Switchboard can read.\n"
+            box.add(label("Its last message doesn't name a next step Musterpoint can read.\n"
                           "<small>It looks for a command, or a line like “Read /folder/HANDOVER.md”.</small>"))
         else:
             go = d.add_button("Yes", Gtk.ResponseType.OK)
@@ -4062,7 +4062,7 @@ class Sessions(Gtk.Window):
         head = Gtk.Label(xalign=0)
         head.set_line_wrap(True)
         head.set_markup("<b>Is this a later part of another session?</b>\n<small>For example, part 2 after "
-                        "a handover. Switchboard links part 2s and copies by itself; use this for ones it "
+                        "a handover. Musterpoint links part 2s and copies by itself; use this for ones it "
                         "missed. Pick the earlier session, or “Not a later part”.</small>")
         box.add(head)
         find = Gtk.SearchEntry(placeholder_text="Find the earlier session by its name or folder")
@@ -4244,7 +4244,7 @@ class Sessions(Gtk.Window):
                 f"{'their' if len(ids) != 1 else 'its'} files to "
                 f"<b>{_esc(short_dir(ARCHIVE))}</b>?\n\n{listing}\n\n"
                 "They leave Claude's own /resume list, but stay readable and searchable "
-                "in Switchboard (Archived). Opening or Unarchive moves them back.",
+                "in Musterpoint (Archived). Opening or Unarchive moves them back.",
                 "Archive and move"):
             return
         self.move_files(ids, archive_files, "🗄")
@@ -4651,12 +4651,12 @@ class Sessions(Gtk.Window):
 
 
 def set_app_identity():
-    """Name and icon for every Switchboard window, so the taskbar, Alt+Tab and the
-    menu all show the Switchboard icon (not a generic terminal)."""
-    GLib.set_prgname("switchboard")
-    GLib.set_application_name("Switchboard")
-    if Gtk.IconTheme.get_default().has_icon("switchboard"):
-        Gtk.Window.set_default_icon_name("switchboard")
+    """Name and icon for every Musterpoint window, so the taskbar, Alt+Tab and the
+    menu all show the Musterpoint icon (not a generic terminal)."""
+    GLib.set_prgname("musterpoint")
+    GLib.set_application_name("Musterpoint")
+    if Gtk.IconTheme.get_default().has_icon("musterpoint"):
+        Gtk.Window.set_default_icon_name("musterpoint")
     elif os.path.exists(ICON_FILE):
         Gtk.Window.set_default_icon_from_file(ICON_FILE)
 

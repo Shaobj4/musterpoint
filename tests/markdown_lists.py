@@ -4,7 +4,7 @@ import os, sys
 
 assert os.environ["HOME"] == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import reader
+from musterpoint import reader
 
 reply = """Here is where things stand:
 - the box reader is fixed

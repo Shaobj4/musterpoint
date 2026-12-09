@@ -4,8 +4,8 @@ H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import claims, todo
+import musterpoint.gui as g
+from musterpoint import claims, todo
 from gi.repository import Gtk
 
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))

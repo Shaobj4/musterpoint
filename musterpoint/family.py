@@ -1,6 +1,6 @@
 """Which sessions grew out of which: part 2s, forks, and links you confirm yourself.
 
-Links Switchboard makes are recorded as they happen. For older sessions it only
+Links Musterpoint makes are recorded as they happen. For older sessions it only
 suggests, from what is in the files, and you say yes or no.
 """
 

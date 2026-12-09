@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import todo, claims, core, handover as h
+import musterpoint.gui as g
+from musterpoint import todo, claims, core, handover as h
 from gi.repository import Gtk, Gdk
 
 live = {}
@@ -57,7 +57,7 @@ def go():
     open(g.TODO_FILE, "ab").write(b"- [ ] Do: odd \xff\n")
     w.render_needs()
     assert w.tick() is True
-    import switchboard.gui as G
+    import musterpoint.gui as G
 
     old = w._tick
     w._tick = lambda: 1 / 0

@@ -9,7 +9,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, GLib, WebKit2
-from switchboard import pickup as p, core, handover as h, phone, claims
+from musterpoint import pickup as p, core, handover as h, phone, claims
 core.OPENING = 0  # these tests open the same session many times
 
 W = H + "/work"
@@ -151,12 +151,12 @@ assert (
     and claims.message([(cid, claims.all_claims()[cid])]).count("w ") >= 1999
 )
 # themes: what is selected, and red, can be read in every one
-from switchboard import themes as th
+from musterpoint import themes as th
 
 for k, v in th.THEMES.items():
     assert th.contrast(th.on_accent(v), v["accent"]) >= 4.4 and th.contrast(v["red"], v["bg"]) >= 2.75, k
 # secrets in the shapes people really paste
-from switchboard.redact import redact
+from musterpoint.redact import redact
 
 for t, x in (
     ('{\\"password\\":\\"hunter22!\\"}', "hunter22"),

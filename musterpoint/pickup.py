@@ -69,7 +69,7 @@ def _mixes_direction(text):
 
 def _claude(line, cwd):
     """Options for a new session from one `claude ...` command, or None if any part of it
-    isn't something Switchboard can start itself."""
+    isn't something Musterpoint can start itself."""
     o = {"cwd": cwd, "remote": core.remote_default()}
     m = re.match(r"^cd\s+(\"[^\"$`\\]+\"|'[^']+'|[^\s;&|\"'$`\\]+)\s*&&\s*(.*)$", line)
     if m:
@@ -192,7 +192,7 @@ def options(s, step):
 
 
 # The command is typed as if by you: nothing runs until Enter is pressed in that window.
-ASK = ('printf "%s\\n\\n" "Switchboard typed this for you. Nothing has run yet: press Enter to run it, '
+ASK = ('printf "%s\\n\\n" "Musterpoint typed this for you. Nothing has run yet: press Enter to run it, '
        'or Ctrl+C to cancel."; trap "exec bash" INT; read -r -e -i "$1" c && trap - INT && eval "$c"; exec bash')
 
 

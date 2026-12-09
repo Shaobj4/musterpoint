@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import pickup as p, core, handover as h
+import musterpoint.gui as g
+from musterpoint import pickup as p, core, handover as h
 from gi.repository import Gtk, Gdk
 
 live = {}
@@ -41,7 +41,7 @@ assert S("```\nclaude\n```")[0]["opts"] == {"cwd": W, "remote": True}
 assert kinds(f"```bash\ncd {W} && ./go.sh\n```") == [("type", f"cd {W} && ./go.sh")] and kinds(
     "```\n$ ls -l\n```"
 ) == [("type", "ls -l")]
-# --- a claude line Switchboard can't fully honour is only ever typed, never started
+# --- a claude line Musterpoint can't fully honour is only ever typed, never started
 for bad in (
     "claude 'hi'; rm -rf x",
     'claude "$(id)"',

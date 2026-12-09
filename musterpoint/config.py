@@ -1,6 +1,6 @@
-"""Settings, in ~/.config/switchboard/config.json (written with defaults on first run).
+"""Settings, in ~/.config/musterpoint/config.json (written with defaults on first run).
 
-Everything is optional. Without a local model, Switchboard still lists, opens,
+Everything is optional. Without a local model, Musterpoint still lists, opens,
 searches, reads and organises sessions; summaries, the Needs-you list and the
 daily digest need one.
 """
@@ -9,8 +9,26 @@ import json
 import os
 
 HOME = os.path.expanduser("~")
+
+
+def _move_old_folders():
+    """Musterpoint was called Switchboard until 0.10.0. Its folders move to the new name once,
+    and the old name stays behind as a link to the new folder, so a path written down anywhere
+    (a handover queue, a launcher, another script) keeps working. Nothing is copied or deleted."""
+    cfg = os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
+    for parent in (cfg, os.path.join(HOME, ".local", "state"), os.path.join(HOME, ".local", "share")):
+        old, new = os.path.join(parent, "switchboard"), os.path.join(parent, "musterpoint")
+        try:
+            if os.path.isdir(old) and not os.path.islink(old) and not os.path.lexists(new):
+                os.rename(old, new)
+                os.symlink(new, old)
+        except OSError:
+            pass
+
+
+_move_old_folders()
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")),
-                          "switchboard")
+                          "musterpoint")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 DEFAULT_GROUPS = {
@@ -43,8 +61,8 @@ DEFAULTS = {
     # Terminal to open sessions in: auto, gnome-terminal, konsole, xfce4-terminal,
     # kitty, alacritty, wezterm, ghostty, foot, kgx, ptyxis, tilix, mate-terminal, x-terminal-emulator.
     "terminal": "auto",
-    # Where "Archive and move files" puts sessions (blank = ~/.local/share/switchboard/archive).
-    # Can be another drive; archived sessions show in Switchboard while it's reachable.
+    # Where "Archive and move files" puts sessions (blank = ~/.local/share/musterpoint/archive).
+    # Can be another drive; archived sessions show in Musterpoint while it's reachable.
     "archive_dir": "",
     # Claude Code's program, when it isn't on the PATH (the installer fills this in).
     "claude_bin": "",

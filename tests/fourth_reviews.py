@@ -5,7 +5,7 @@ H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 import numpy as np
-from switchboard import core, family, meaning, search
+from musterpoint import core, family, meaning, search
 
 ss = core.all_sessions()
 closed = [x for x in ss if x["id"] not in core.live_sessions()]

@@ -1,5 +1,5 @@
-"""Hide things shaped like keys and passwords before Switchboard stores or
-summarises text. Only Switchboard's own copies are affected: Claude's conversation
+"""Hide things shaped like keys and passwords before Musterpoint stores or
+summarises text. Only Musterpoint's own copies are affected: Claude's conversation
 files are never changed. An ordinary password with no telltale words can't be spotted.
 Every pattern is bounded, so a huge unbroken line stays quick.
 """

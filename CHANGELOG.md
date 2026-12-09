@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0: Switchboard is now Musterpoint
+
+There are dozens of projects called Switchboard on GitHub, so this one now has a name of its own. A
+muster point is where everyone gathers to be counted: all your AI coding sessions in one place, the
+ones waiting for you called out first.
+
+- **New name everywhere**: the window, menus, alerts, phone page, command (`musterpoint`) and the
+  GitHub address (github.com/Shaobj4/musterpoint; the old address forwards there).
+- **Updating keeps everything.** Your settings and data folders move to the new name once
+  (`~/.config/musterpoint`, `~/.local/state/musterpoint`, `~/.local/share/musterpoint`), and each old
+  folder is left as a link to the new one, so nothing that remembers an old path breaks. If you had the
+  `switchboard` command, it keeps working, so keyboard shortcuts carry on as before.
+- Archived sessions on other drives are read exactly as before.
+
 ## 0.9.11
 
 - **A fallback when a session answers "Prompt is too long".** A session that is completely full can't

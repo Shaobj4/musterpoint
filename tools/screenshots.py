@@ -4,7 +4,7 @@
     tools/screenshots.py OUT_FOLDER
 
 Run it on a desktop (or under xvfb-run). It makes its own made-up home folder, starts
-Switchboard in it, and writes the pictures and demo.gif into OUT_FOLDER. Needs ffmpeg and Pillow.
+Musterpoint in it, and writes the pictures and demo.gif into OUT_FOLDER. Needs ffmpeg and Pillow.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 
@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if os.environ.get("SB_SHOTS_HOME") is None:          # first run: make a home, then run again inside it
     out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "shots")
     os.makedirs(out, exist_ok=True)
-    home = tempfile.mkdtemp(prefix="switchboard-shots-")
+    home = tempfile.mkdtemp(prefix="musterpoint-shots-")
     subprocess.run([sys.executable, os.path.join(HERE, "tools", "make-demo.py"), home], check=True,
                    stdout=subprocess.DEVNULL)
     env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
@@ -28,9 +28,9 @@ if os.environ.get("SB_SHOTS_HOME") is None:          # first run: make a home, t
 H, OUT = os.environ["SB_SHOTS_HOME"], os.environ["SB_SHOTS_OUT"]
 assert os.path.expanduser("~") == H
 sys.path.insert(0, HERE)
-import switchboard.gui as g                       # first: it chooses GTK 3
+import musterpoint.gui as g                       # first: it chooses GTK 3
 from gi.repository import Gdk, GLib, Gtk
-from switchboard import core
+from musterpoint import core
 
 W = H + "/code/shopfront"
 os.makedirs(W, exist_ok=True)
@@ -141,7 +141,7 @@ step(100, pause_window)
 
 
 def new_session():
-    from switchboard.newsession import NewSessionDialog
+    from musterpoint.newsession import NewSessionDialog
     d = NewSessionDialog(w, W)
     d.show_all()
     d.set_accept_focus(False)
@@ -156,7 +156,7 @@ step(100, lambda: w._new.destroy())
 
 
 def reader():
-    from switchboard.reader import Reader
+    from musterpoint.reader import Reader
     r = Reader(w, s)
     r.set_accept_focus(False)
     r.show_all()

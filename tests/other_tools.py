@@ -94,7 +94,7 @@ src = lambda: (print_of(H + "/.codex"), hashlib.sha256(open(DB, "rb").read()).he
 before = src()
 claude0 = print_of(H + "/.claude")
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, agents as a, search, handover as h, claims, retire
+from musterpoint import core, agents as a, search, handover as h, claims, retire
 core.OPENING = 0  # these tests open the same session many times
 
 assert a.CODEX.startswith(H) and a.OPENCODE_DB == DB

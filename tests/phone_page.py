@@ -3,7 +3,7 @@ import os, sys, json, time, threading, http.client, urllib.parse, re, socket
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import phone as p, core
+from musterpoint import phone as p, core
 
 live = {}
 core.live_sessions = lambda *a, **k: dict(live)

@@ -171,7 +171,7 @@ class NewSessionDialog(Gtk.Dialog):
         row.pack_start(self.folder_lbl, True, True, 0)
         box.pack_start(row, False, False, 0)
         self._h(box, "Session name (optional)",
-                "Shown in Switchboard, in Claude's /resume list and on your phone.")
+                "Shown in Musterpoint, in Claude's /resume list and on your phone.")
         self.name = Gtk.Entry(placeholder_text="e.g. Garden watering script")
         box.pack_start(self.name, False, False, 0)
         return sw
@@ -290,7 +290,7 @@ class NewSessionDialog(Gtk.Dialog):
         self.summary = Gtk.Label(xalign=0, selectable=True)
         self.summary.set_line_wrap(True)
         box.pack_start(self.summary, False, False, 0)
-        self._h(box, "The exact command", "For the curious: this is what Switchboard will run.")
+        self._h(box, "The exact command", "For the curious: this is what Musterpoint will run.")
         self.cmd = Gtk.Label(xalign=0, selectable=True)
         self.cmd.set_line_wrap(True)
         self.cmd.set_line_wrap_mode(Pango.WrapMode.CHAR)

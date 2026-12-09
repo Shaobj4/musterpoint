@@ -1,5 +1,5 @@
 """
-Switchboard — a desktop switchboard for your Claude Code sessions (unofficial).
+Musterpoint — a desktop musterpoint for your Claude Code sessions (unofficial).
 
 The window:
   Views      All · Needs you · Today · Usage · Favourites · Open now ·
@@ -16,27 +16,27 @@ The window:
   Keys       Enter open/show · Space read · F2 rename · Ctrl+D favourite ·
              Delete → Bin · Ctrl+F search · F11 full screen · right-click for more
 
-The background helper (switchboard --watch, starts at login): alerts when a
+The background helper (musterpoint --watch, starts at login): alerts when a
 session needs you or finishes while you're elsewhere; keeps summaries, groups and
 the search index fresh; writes the Today digest each morning.
 
 Command line:
-  switchboard --list [--all]        the sessions in a terminal
-  switchboard --snapshot / --reopen what's open / reopen after a reboot
-  switchboard --summarise ID        summary by the local model
-  switchboard --digest              write today's digest now
-  switchboard --delete / --restore ID, --bin, --empty-bin [--yes]
-  switchboard --move ID... FOLDER   make sessions belong to another folder
-  switchboard --phone-on / --phone-off ID
-  switchboard --pause-plan          what Pause & reboot would close
-  switchboard --watch / --stop-watch   run / stop the background helper
-  switchboard --phone-page          run the private phone page (if switched on)
-  switchboard --stop-phone-page [--off]   stop it (and switch it off)
-  switchboard --today               open the window on the Today page
+  musterpoint --list [--all]        the sessions in a terminal
+  musterpoint --snapshot / --reopen what's open / reopen after a reboot
+  musterpoint --summarise ID        summary by the local model
+  musterpoint --digest              write today's digest now
+  musterpoint --delete / --restore ID, --bin, --empty-bin [--yes]
+  musterpoint --move ID... FOLDER   make sessions belong to another folder
+  musterpoint --phone-on / --phone-off ID
+  musterpoint --pause-plan          what Pause & reboot would close
+  musterpoint --watch / --stop-watch   run / stop the background helper
+  musterpoint --phone-page          run the private phone page (if switched on)
+  musterpoint --stop-phone-page [--off]   stop it (and switch it off)
+  musterpoint --today               open the window on the Today page
 
 Reads Claude Code's files (~/.claude/projects, ~/.claude/sessions) and never
-edits them. Its own data: ~/.local/state/switchboard/ and
-~/.local/share/switchboard/bin. Settings: ~/.config/switchboard/config.json.
+edits them. Its own data: ~/.local/state/musterpoint/ and
+~/.local/share/musterpoint/bin. Settings: ~/.config/musterpoint/config.json.
 Nothing leaves this machine.
 """
 
@@ -60,7 +60,7 @@ from .config import CFG, USER, HOME as _HOME
 HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 LIVE_DIR = os.path.join(HOME, ".claude", "sessions")
-STATE = os.path.join(HOME, ".local", "state", "switchboard")
+STATE = os.path.join(HOME, ".local", "state", "musterpoint")
 INDEX = os.path.join(STATE, "index-v5.json")     # cache: titles per file
 HOMES = os.path.join(STATE, "homes.json")        # sessions moved to a new folder
 OPEN_SET = os.path.join(STATE, "last-open.json")  # what was open, newest
@@ -88,7 +88,7 @@ def no_claude():
         return "this is the demo: its made-up sessions can't be opened"
     return "" if os.access(CLAUDE, os.X_OK) else (
         "Claude Code wasn't found. Install it, or set \"claude_bin\" to its full path in "
-        "~/.config/switchboard/config.json")
+        "~/.config/musterpoint/config.json")
 
 
 def clean_env():
@@ -104,13 +104,13 @@ def clean_env():
 def wayland():
     return os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
 
-# Switchboard's icon: the installed theme icon if present, else the file shipped with it
+# Musterpoint's icon: the installed theme icon if present, else the file shipped with it
 ICON_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                         "data", "switchboard.svg")
-ICON = ICON_FILE if os.path.exists(ICON_FILE) else "switchboard"
-# How to start Switchboard itself (for autostart entries and relaunching)
-SELF = (os.environ.get("SWITCHBOARD_BIN") or shutil.which("switchboard")
-        or os.path.join(HOME, ".local", "bin", "switchboard"))
+                         "data", "musterpoint.svg")
+ICON = ICON_FILE if os.path.exists(ICON_FILE) else "musterpoint"
+# How to start Musterpoint itself (for autostart entries and relaunching)
+SELF = (os.environ.get("MUSTERPOINT_BIN") or shutil.which("musterpoint")
+        or os.path.join(HOME, ".local", "bin", "musterpoint"))
 TMUX_SESSION = "switchboard"
 SMALL = 30 * 1024
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -176,7 +176,7 @@ def atomic_write(path, text, mode=None, safe=False):
 
 
 def _private_dir(path):
-    """Switchboard keeps copies of conversation text (search index, summaries):
+    """Musterpoint keeps copies of conversation text (search index, summaries):
     keep its folders readable by you only."""
     os.makedirs(path, exist_ok=True)
     try:
@@ -625,7 +625,7 @@ def open_claude_link(link):
 def note_lost(prev, live):
     """Several sessions gone between two looks (seconds apart) means something closed
     them together: a crash, or a terminal shut with all its tabs. Remember them, so
-    they can be reopened. Returns how many. Sessions Switchboard closes itself are
+    they can be reopened. Returns how many. Sessions Musterpoint closes itself are
     expected: see expect_closed()."""
     rec = load_state()["lost"]
     if any(i in live for i in rec.get("ids", [])):    # back again: no longer lost
@@ -645,7 +645,7 @@ def note_lost(prev, live):
 
 
 def expect_closed():
-    """Switchboard is about to close sessions on purpose."""
+    """Musterpoint is about to close sessions on purpose."""
     update_state(lambda st: st["lost"].update(expected=time.time()))
 
 
@@ -731,7 +731,7 @@ def run_in_terminal(title, cwd, argv):
     t = _terminal()
     if not t:
         return False, ("no terminal program found; set \"terminal\" in "
-                       "~/.config/switchboard/config.json")
+                       "~/.config/musterpoint/config.json")
     if t == "gnome-terminal":
         cmd = [t, "--window", f"--title={title}", f"--working-directory={cwd}", "--"] + argv
     elif t == "konsole":
@@ -1026,7 +1026,7 @@ def focus_session(s, lv):
         return False, "it isn't running any more"
     names = {n.strip() for n in (s.get("title", ""), s.get("title", "")[:40],
                                  lv.get("name", "")) if n and len(n.strip()) >= 3}
-    wins = [(wid, t) for wid, t in _windows() if t != "Switchboard"]
+    wins = [(wid, t) for wid, t in _windows() if t != "Musterpoint"]
     hits = [wid for wid, t in wins if t in names]
     if not hits:   # titles can be cut short, or carry extra words after the name
         hits = [wid for wid, t in wins
@@ -1050,7 +1050,7 @@ def focus_session(s, lv):
             return True, ("it was running in the background with no window; opened one "
                           "(closing it just hides it again, the session keeps running)")
     if wayland():
-        return False, ("on Wayland, Switchboard can't bring other windows to the front. Look for: "
+        return False, ("on Wayland, Musterpoint can't bring other windows to the front. Look for: "
                        + (s.get("title") or "")[:50])
     return False, ("couldn't find its window (it may be a background tab in another "
                    "window, or renamed). Look for: " + (s.get("title") or "")[:50])
@@ -1324,9 +1324,9 @@ def rehome(s, new_cwd, live=None):
 # (emptied at every boot anyway).
 
 CLAUDE_DIR = os.path.join(HOME, ".claude")
-BIN = os.path.join(HOME, ".local", "share", "switchboard", "bin")
+BIN = os.path.join(HOME, ".local", "share", "musterpoint", "bin")
 ARCHIVE = os.path.expanduser(CFG.get("archive_dir") or
-                             os.path.join(HOME, ".local", "share", "switchboard", "archive"))
+                             os.path.join(HOME, ".local", "share", "musterpoint", "archive"))
 _private_dir(STATE)
 _private_dir(BIN)
 BIN_DAYS = 30
@@ -1647,7 +1647,7 @@ def archive_missing():
             return f"{short_dir(ARCHIVE)} isn't there (an unplugged drive?); nothing moved"
         try:
             _private_dir(ARCHIVE)
-            atomic_write(mark, "Sessions archived by Switchboard\n")
+            atomic_write(mark, "Sessions archived by Musterpoint\n")
         except OSError as e:
             return f"couldn't use {short_dir(ARCHIVE)} ({_reason(e)}); nothing moved"
     if load_state().get("archive_made") != ARCHIVE:
@@ -1780,7 +1780,7 @@ def status_of(s, live):
 
 # ---- your own names, favourites, archive and groups ------------------------------------
 #
-# Kept in the app's own file, never in Claude's: ~/.local/state/switchboard/state.json
+# Kept in the app's own file, never in Claude's: ~/.local/state/musterpoint/state.json
 
 STATE_FILE = os.path.join(STATE, "state.json")
 GROUP_HINTS = dict(CFG["groups"])
@@ -1884,7 +1884,7 @@ def add_to_todo(title, item):
     """Add one item to your to-do file (config "todo_file"), in a section for that
     session, newest at the top (after the file's first lines). Returns a message."""
     if not TODO_FILE:
-        return "no to-do file set (\"todo_file\" in ~/.config/switchboard/config.json)"
+        return "no to-do file set (\"todo_file\" in ~/.config/musterpoint/config.json)"
     from . import todo
     real = os.path.realpath(TODO_FILE)               # keep a symlinked file a symlink
     with todo._locked(real):                         # the same lock answers are written under
@@ -1903,7 +1903,7 @@ def add_to_todo(title, item):
             return "not saved: the file mixes two kinds of line ending"
         item = " ".join(str(item).split())           # one line per item
         title = " ".join(str(title).split())
-        head = f"## {title} (from Switchboard)"
+        head = f"## {title} (from Musterpoint)"
         line = f"- [ ] {item}"
         rows = text.split("\n")
         if head in rows:                              # the same words from another session are
@@ -2047,7 +2047,7 @@ def llm_info():
     if OWN_BIN and OWN_MODEL and os.path.exists(OWN_BIN) and os.path.exists(OWN_MODEL):
         return True, "local model (starts when needed)"
     return False, (f"no local model answering at {LLM_URL} (set \"llm_url\" in "
-                   "~/.config/switchboard/config.json)")
+                   "~/.config/musterpoint/config.json)")
 
 
 def ensure_llm(wait=120):
@@ -2062,7 +2062,7 @@ def ensure_llm(wait=120):
             return url, name
     if not (OWN_BIN and OWN_MODEL and os.path.exists(OWN_BIN) and os.path.exists(OWN_MODEL)):
         return None, (f"no local model answering at {LLM_URL} (set \"llm_url\" in "
-                      "~/.config/switchboard/config.json)")
+                      "~/.config/musterpoint/config.json)")
     os.makedirs(STATE, exist_ok=True)
     import fcntl
     lock = open(os.path.join(STATE, "llm.start.lock"), "w")
@@ -2090,7 +2090,7 @@ def ensure_llm(wait=120):
     try:
         if _wait(lambda: _props(OWN_URL) or p.poll() is not None, wait) and p.poll() is None:
             return OWN_URL, _props(OWN_URL)
-        return None, "the local model didn't start (see ~/.local/state/switchboard/llm.log)"
+        return None, "the local model didn't start (see ~/.local/state/musterpoint/llm.log)"
     finally:
         lock.close()
 
@@ -2508,7 +2508,7 @@ def export_markdown(s, dest):
     lines = [f"# {s['title']}", "",
              f"- Folder: `{s.get('cwd', '')}`", f"- Session: `{s['id']}`",
              f"- Last active: {time.strftime('%d %b %Y %H:%M', time.localtime(s['mtime']))}",
-             f"- Exported by Switchboard on {time.strftime('%d %b %Y %H:%M')}", ""]
+             f"- Exported by Musterpoint on {time.strftime('%d %b %Y %H:%M')}", ""]
     for e in ent:
         if e["role"] == "user":
             lines += ["## You", "", e["text"], ""]
@@ -2531,13 +2531,13 @@ def export_markdown(s, dest):
 #    (external drives can mount a little after login), reopens them, deletes the note.
 
 REOPEN_FLAG = os.environ.get("SB_REOPEN_FLAG") or os.path.join(STATE, "reopen-after-boot.json")
-AUTOSTART = os.path.join(HOME, ".config", "autostart", "switchboard-reopen.desktop")
+AUTOSTART = os.path.join(HOME, ".config", "autostart", "musterpoint-reopen.desktop")
 AUTOSTART_TEXT = f"""[Desktop Entry]
 Type=Application
-Name=Switchboard — reopen after reboot
+Name=Musterpoint — reopen after reboot
 Comment=Reopens Claude sessions paused by "Pause & reboot". Does nothing otherwise.
 Exec="{SELF}" --autoreopen
-Icon=switchboard
+Icon=musterpoint
 Terminal=false
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
@@ -2703,7 +2703,7 @@ def autoreopen(dry=False, wait_secs=180):
                                                "sessions": left}, indent=1), safe=True)
         disarm_reopen()
         failed = [r for r in report if r.startswith("✗")]
-        subprocess.run(["notify-send", "-i", ICON, "Switchboard",
+        subprocess.run(["notify-send", "-i", ICON, "Musterpoint",
                         f"Reopened {len(report) - len(failed)} of {len(report)} sessions"
                         + (f"; {len(failed)} could not open" if failed else "")])
         if failed:   # show the window so the banner offers the rest

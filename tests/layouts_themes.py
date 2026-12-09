@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard.themes import THEMES, contrast
+import musterpoint.gui as g
+from musterpoint.themes import THEMES, contrast
 from gi.repository import Gtk, Gdk
 
 for n, t in THEMES.items():
@@ -113,7 +113,7 @@ def go():
     del calls[:]
     [b.emit("clicked") for k, b in w.act.items()]
     assert {"on_open", "on_next", "on_move", "on_bin", "phone True", "phone False"} <= set(calls), calls
-    from switchboard.appearance import AppearanceDialog
+    from musterpoint.appearance import AppearanceDialog
 
     d = AppearanceDialog(w)
     d.set_accept_focus(False)

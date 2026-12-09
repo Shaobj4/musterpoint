@@ -6,8 +6,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import core, family, handover as h
+import musterpoint.gui as g
+from musterpoint import core, family, handover as h
 from gi.repository import Gtk
 
 # 1 a session that closes while the text goes in never gets Enter
@@ -103,7 +103,7 @@ def press_cancel(ev):
 
 
 def done(d):
-    import switchboard.gui as gg
+    import musterpoint.gui as gg
     assert not os.path.exists(core.REOPEN_FLAG), "nothing reopens after a restart that won't happen"
     assert closed and len(closed) < 3, ("stopped part-way", closed)
     assert sorted(launched) == sorted(closed), ("what was closed is reopened", closed, launched)

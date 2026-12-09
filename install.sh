@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Switchboard installer: for your user only, no sudo needed.
+# Musterpoint installer: for your user only, no sudo needed.
 #   ./install.sh               install (or update) and start the background helper
 #   ./install.sh --no-helper   without the background helper (no alerts or automatic summaries)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-APP="$HOME/.local/share/switchboard/app"
+APP="$HOME/.local/share/musterpoint/app"
 BIN="$HOME/.local/bin"
 HELPER=1
 case "${1:-}" in
@@ -14,12 +14,12 @@ case "${1:-}" in
   *) echo "Unknown option: $1 (try --help). Nothing was installed."; exit 1 ;;
 esac
 if [ "$(id -u)" = 0 ]; then
-  echo "Please run this as yourself, without sudo: Switchboard is installed for one user."
+  echo "Please run this as yourself, without sudo: Musterpoint is installed for one user."
   echo "Nothing was installed."
   exit 1
 fi
 
-echo "Checking what Switchboard needs…"
+echo "Checking what Musterpoint needs…"
 # The system's Python first: packages installed with apt, dnf or pacman go there, not into
 # conda, pyenv or a virtual environment.
 CHECK='
@@ -64,19 +64,41 @@ if [ $missing = 1 ]; then
   exit 1
 fi
 
+# Musterpoint was called Switchboard until 0.10.0: its folders move to the new name once, and the
+# old name stays as a link to the new folder, so nothing that remembers an old path breaks.
+OLD_LAUNCHER=0
+[ -e "$BIN/switchboard" ] || [ -L "$BIN/switchboard" ] && OLD_LAUNCHER=1
+for parent in "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/.local/state" "$HOME/.local/share"; do
+  if [ -d "$parent/switchboard" ] && [ ! -L "$parent/switchboard" ] && [ ! -e "$parent/musterpoint" ]; then
+    mv "$parent/switchboard" "$parent/musterpoint" && ln -s "$parent/musterpoint" "$parent/switchboard"
+    echo "Moved your settings and data: $parent/switchboard is now $parent/musterpoint"
+  fi
+done
+if [ $OLD_LAUNCHER = 1 ]; then         # the old helper, started under the old name, stops here
+  "$BIN/switchboard" --stop-watch >/dev/null 2>&1 || true
+  "$BIN/switchboard" --stop-phone-page >/dev/null 2>&1 || true
+fi
+
 mkdir -p "$APP" "$BIN" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
 # Copy beside the old one first, so a failed copy can't leave half an app
 NEW="$APP/.new"
 rm -rf "$NEW" && mkdir -p "$NEW"
-cp -r "$HERE/switchboard" "$HERE/bin" "$HERE/data" "$NEW/"
+cp -r "$HERE/musterpoint" "$HERE/bin" "$HERE/data" "$NEW/"
 find "$NEW" -name __pycache__ -prune -exec rm -rf {} +
-sed -i "1s|.*|#!$PY|" "$NEW/bin/switchboard"     # the Python that was just checked
-for d in switchboard bin data; do rm -rf "${APP:?}/$d" && mv "$NEW/$d" "$APP/$d"; done
-rm -rf "$NEW"
-ln -sf "$APP/bin/switchboard" "$BIN/switchboard"
-cp "$HERE/data/switchboard.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/switchboard.svg"
+sed -i "1s|.*|#!$PY|" "$NEW/bin/musterpoint"     # the Python that was just checked
+for d in musterpoint bin data; do rm -rf "${APP:?}/$d" && mv "$NEW/$d" "$APP/$d"; done
+rm -rf "$NEW" "${APP:?}/switchboard"                # (the code under its old name)
+ln -sf "$APP/bin/musterpoint" "$BIN/musterpoint"
+# The old command keeps working for anyone who had it: a keyboard shortcut, a script.
+[ $OLD_LAUNCHER = 1 ] && ln -sfn "$APP/bin/musterpoint" "$BIN/switchboard"
+rm -f "$HOME/.local/share/applications/switchboard.desktop" "$HOME/.config/autostart/switchboard-helper.desktop"
+if [ -f "$HOME/.config/autostart/switchboard-phone.desktop" ]; then
+  sed 's|switchboard|musterpoint|g; s|Switchboard|Musterpoint|g' "$HOME/.config/autostart/switchboard-phone.desktop" \
+    > "$HOME/.config/autostart/musterpoint-phone.desktop" && rm -f "$HOME/.config/autostart/switchboard-phone.desktop"
+fi
+cp "$HERE/data/musterpoint.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/musterpoint.svg"
 # Picture versions too, for docks and panels that prefer them over SVG
-"$PY" - "$HERE/data/switchboard.svg" "$HOME/.local/share/icons/hicolor" <<'PY' || true
+"$PY" - "$HERE/data/musterpoint.svg" "$HOME/.local/share/icons/hicolor" <<'PY' || true
 import sys, os, gi
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf
@@ -84,20 +106,20 @@ for n in (16, 24, 32, 48, 64, 128, 256):
     d = os.path.join(sys.argv[2], f"{n}x{n}", "apps")
     os.makedirs(d, exist_ok=True)
     GdkPixbuf.Pixbuf.new_from_file_at_size(sys.argv[1], n, n).savev(
-        os.path.join(d, "switchboard.png"), "png", [], [])
+        os.path.join(d, "musterpoint.png"), "png", [], [])
 PY
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
-cat > "$HOME/.local/share/applications/switchboard.desktop" <<DESK
+cat > "$HOME/.local/share/applications/musterpoint.desktop" <<DESK
 [Desktop Entry]
 Type=Application
-Name=Switchboard
-Comment=All your Claude Code sessions: open, read, search, summarise, alerts
-Exec="$BIN/switchboard"
-Icon=switchboard
+Name=Musterpoint
+Comment=Every AI coding session in one window: who needs you, search, handovers
+Exec="$BIN/musterpoint"
+Icon=musterpoint
 Terminal=false
 Categories=Development;
-Keywords=claude;session;resume;remote;agent;ai;
-StartupWMClass=switchboard
+Keywords=claude;codex;opencode;session;resume;remote;agent;ai;switchboard;
+StartupWMClass=musterpoint
 DESK
 
 # Programs started from a menu often can't see your terminal's PATH: note where claude is.
@@ -106,29 +128,29 @@ if [ -n "$CLAUDE" ]; then
   "$PY" - "$CLAUDE" "$APP" <<'PY' || true
 import sys
 sys.path.insert(0, sys.argv[2])
-from switchboard import config
+from musterpoint import config
 config.put("claude_bin", sys.argv[1])
 PY
 else
   echo "Note: Claude Code ('claude') wasn't found. Install it, then run ./install.sh again."
 fi
 
-"$BIN/switchboard" --stop-watch >/dev/null 2>&1 || true
-AUTO="$HOME/.config/autostart/switchboard-helper.desktop"
+"$BIN/musterpoint" --stop-watch >/dev/null 2>&1 || true
+AUTO="$HOME/.config/autostart/musterpoint-helper.desktop"
 if [ $HELPER = 1 ]; then
   mkdir -p "$HOME/.config/autostart"
   cat > "$AUTO" <<AUTO
 [Desktop Entry]
 Type=Application
-Name=Switchboard helper
-Comment=Alerts when a Claude Code session needs you; keeps summaries and search fresh
-Exec="$BIN/switchboard" --watch
-Icon=switchboard
+Name=Musterpoint helper
+Comment=Alerts when an AI coding session needs you; keeps summaries and search fresh
+Exec="$BIN/musterpoint" --watch
+Icon=musterpoint
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true
 AUTO
-  (setsid "$BIN/switchboard" --watch </dev/null >/dev/null 2>&1 &)
+  (setsid "$BIN/musterpoint" --watch </dev/null >/dev/null 2>&1 &)
   echo "Background helper started (it also starts at every login)."
 else
   rm -f "$AUTO"
@@ -136,13 +158,13 @@ else
 fi
 
 # A running phone page keeps the old code: restart it (it exits by itself when switched off).
-"$BIN/switchboard" --stop-phone-page >/dev/null 2>&1 || true
+"$BIN/musterpoint" --stop-phone-page >/dev/null 2>&1 || true
 sleep 1
-(setsid "$BIN/switchboard" --phone-page </dev/null >/dev/null 2>&1 &)
+(setsid "$BIN/musterpoint" --phone-page </dev/null >/dev/null 2>&1 &)
 
-case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: add $BIN to your PATH to run 'switchboard' from a terminal.";; esac
-[ "${XDG_SESSION_TYPE:-}" = wayland ] && echo "Note: on Wayland, Switchboard can't bring other windows to the front."
+case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: add $BIN to your PATH to run 'musterpoint' from a terminal.";; esac
+[ "${XDG_SESSION_TYPE:-}" = wayland ] && echo "Note: on Wayland, Musterpoint can't bring other windows to the front."
 echo
-echo "Installed. Open Switchboard from your menu, or run: switchboard"
+echo "Installed. Open Musterpoint from your menu, or run: musterpoint"
 echo "If it was open already, close and reopen it to get this version."
-echo "Settings: ~/.config/switchboard/config.json"
+echo "Settings: ~/.config/musterpoint/config.json"

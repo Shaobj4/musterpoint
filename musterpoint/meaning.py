@@ -5,7 +5,7 @@ Your description is turned into numbers the same way, and the closest pieces win
 The model (nomic-embed-text, 146 MB) runs with llama.cpp's llama-server on the processor only, so the
 graphics card stays free. It starts when you search (about a second) and closes as soon as the search
 is done; the background helper does the same when it reads new sessions. What it reads comes
-from Switchboard's own search index, where secrets are already hidden.
+from Musterpoint's own search index, where secrets are already hidden.
 """
 
 import hashlib
@@ -25,7 +25,7 @@ MODEL_URL = ("https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve
              "nomic-embed-text-v1.5.Q8_0.gguf")
 MODEL_SHA = "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"
 MODEL = os.path.expanduser(CFG.get("meaning_model") or os.path.join(
-    HOME, ".local", "share", "switchboard", "models", "nomic-embed-text-v1.5.Q8_0.gguf"))
+    HOME, ".local", "share", "musterpoint", "models", "nomic-embed-text-v1.5.Q8_0.gguf"))
 PORT = int(CFG.get("meaning_port") or 8094)
 URL = f"http://127.0.0.1:{PORT}"
 DB = os.path.join(STATE, "meaning.db")

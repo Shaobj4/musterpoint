@@ -1,6 +1,6 @@
 """Search inside every conversation, and count tokens used — one pass over the files.
 
-The index lives in ~/.local/state/switchboard/search.db (SQLite with its
+The index lives in ~/.local/state/musterpoint/search.db (SQLite with its
 built-in full-text search, FTS5). It holds what you typed, Claude's replies and
 one line per tool step, plus token counts per session per day. It is updated
 incrementally: only the new end of each conversation file is read. Sessions

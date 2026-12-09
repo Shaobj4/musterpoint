@@ -1,21 +1,25 @@
-<p align="center"><img src="data/switchboard.svg" width="96" alt=""></p>
+<p align="center"><img src="data/musterpoint.svg" width="96" alt=""></p>
 
-<h1 align="center">Switchboard</h1>
+<h1 align="center">Musterpoint</h1>
 
-<p align="center"><a href="https://github.com/Shaobj4/switchboard/actions/workflows/tests.yml"><img src="https://github.com/Shaobj4/switchboard/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
-<a href="https://github.com/Shaobj4/switchboard/releases/latest"><img src="https://img.shields.io/github/v/release/Shaobj4/switchboard" alt="Latest release"></a>
+<p align="center"><a href="https://github.com/Shaobj4/musterpoint/actions/workflows/tests.yml"><img src="https://github.com/Shaobj4/musterpoint/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+<a href="https://github.com/Shaobj4/musterpoint/releases/latest"><img src="https://img.shields.io/github/v/release/Shaobj4/musterpoint" alt="Latest release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a></p>
 
-<p align="center"><b>One window for all your AI coding sessions.</b><br>
+<p align="center"><b>Every AI coding session, mustered in one window.</b><br>
 Claude Code, Codex, OpenCode, Goose, Qwen Code, Crush and Aider, side by side.<br>
 See which ones need you, what each was doing, and get back to any of them in one click.</p>
+
+<p align="center"><i>A muster point is where everyone gathers to be counted. Musterpoint does that for your AI
+coding sessions: all of them in one place, the ones waiting for you called out first, and none left
+behind when a session fills up. (It was called Switchboard until version 0.10.)</i></p>
 
 <p align="center"><i>Linux (GTK). Free and open source (MIT). Not made by, or connected with, Anthropic, OpenAI or any
 other company whose tools it works with.</i></p>
 
-![Switchboard in 25 seconds](docs/demo.gif)
+![Musterpoint in 25 seconds](docs/demo.gif)
 
-**Install:** `curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash`
+**Install:** `curl -fsSL https://raw.githubusercontent.com/Shaobj4/musterpoint/main/get.sh | bash`
 ([what it does](#install)) · **Try it first with made-up sessions:** `tools/demo.sh`
 
 ## Highlights
@@ -39,7 +43,7 @@ If you run several AI coding sessions at once, you lose track: which one is wait
 which one finished an hour ago, what that session from Tuesday was even about, and how to get back
 into it (find the right folder, find its ID, remember each tool's resume command…).
 
-Switchboard is one window for all of it, plus a small background helper that taps you on the
+Musterpoint is one window for all of it, plus a small background helper that taps you on the
 shoulder when a session needs you. It only reads each tool's own files: it never changes them.
 
 ## Which tools, and what works with each
@@ -54,7 +58,7 @@ shoulder when a session needs you. It only reads each tool's own files: it never
 | Phone page and Remote Control | ✅ | – |
 | Bin, archive their files to another drive, move to another folder, fork | ✅ | – |
 
-The tools Switchboard can't type into yet are read from their own files, so nothing is sent to them.
+The tools Musterpoint can't type into yet are read from their own files, so nothing is sent to them.
 
 ## What it does
 
@@ -78,7 +82,7 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 - **Needs you**: every question your sessions are waiting on, in one place. Answer, or press "I did it"
   and the session checks for proof (a fresh session can give a second opinion).
 - **Hand over and continue**: a full session writes everything down, and part 2 opens with the same
-  settings, in the Claude app too if you tick it. If it is busy, Switchboard waits until it is free and
+  settings, in the Claude app too if you tick it. If it is busy, Musterpoint waits until it is free and
   says what it is waiting for. A session too full to write
   its own handover gets one written by a fresh session from the saved conversation.
 - **Pick up the next step** a session's last message names, after you say yes. Any command other than
@@ -117,7 +121,7 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 |---|---|
 | ![New session, step 1](docs/screenshots/new-session-where.png) | ![New session, step 2](docs/screenshots/new-session-how.png) |
 
-| Hand over: waits until the session is free | Reader |
+| Hand over: even a session too full to write | Reader |
 |---|---|
 | ![Handover](docs/screenshots/handover.png) | ![Reader](docs/screenshots/reader.png) |
 
@@ -139,15 +143,15 @@ The tools Switchboard can't type into yet are read from their own files, so noth
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Shaobj4/switchboard/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Shaobj4/musterpoint/main/get.sh | bash
 ```
 
 This downloads the newest release and installs it for your user only (no `sudo`). Run it again to
 update. Prefer to look first? Read [`get.sh`](get.sh), or do it by hand:
 
 ```bash
-git clone https://github.com/Shaobj4/switchboard.git
-cd switchboard
+git clone https://github.com/Shaobj4/musterpoint.git
+cd musterpoint
 ./install.sh               # --no-helper: without alerts and automatic summaries
 ```
 
@@ -158,17 +162,17 @@ Mint, Fedora or Arch; only Mint has been tested), for example:
 sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-markdown tmux wmctrl x11-utils libnotify-bin
 ```
 
-Then open **Switchboard** from your menu, or run `switchboard`. Tip: give it a
+Then open **Musterpoint** from your menu, or run `musterpoint`. Tip: give it a
 keyboard shortcut in your desktop settings.
 
-To remove: run `uninstall.sh` (in `~/.local/share/switchboard/source` or your clone). Sessions in
-Claude Code's own folder are never touched. Sessions you put in Switchboard's Bin or archive stay
-in its folder: restore them first if you want them back. `--all` also deletes Switchboard's data,
+To remove: run `uninstall.sh` (in `~/.local/share/musterpoint/source` or your clone). Sessions in
+Claude Code's own folder are never touched. Sessions you put in Musterpoint's Bin or archive stay
+in its folder: restore them first if you want them back. `--all` also deletes Musterpoint's data,
 including its Bin, after asking.
 
 ## Local model (optional)
 
-Switchboard talks to any **OpenAI-compatible** server on your machine. A small model
+Musterpoint talks to any **OpenAI-compatible** server on your machine. A small model
 is plenty: it was developed with Gemma 4 E4B (Q4, about 4 GB).
 
 **llama.cpp**
@@ -181,15 +185,15 @@ any model you've pulled).
 
 **LM Studio**: start its server and set `"llm_url": "http://127.0.0.1:1234"`.
 
-Or let Switchboard start llama.cpp only when it needs it, and stop it after 10 idle
+Or let Musterpoint start llama.cpp only when it needs it, and stop it after 10 idle
 minutes: set `own_server_bin` and `own_server_model`. Set `own_server_device` to `"cpu"`
 (or tick ☰ → *Run my local model in normal memory*) to keep it off the graphics card:
 slower, but games and other AI apps keep all the video memory.
 
 ## Settings
 
-`~/.config/switchboard/config.json` is created on first run. After changing it, close and reopen
-Switchboard:
+`~/.config/musterpoint/config.json` is created on first run. After changing it, close and reopen
+Musterpoint:
 
 | Key | What it does |
 |---|---|
@@ -205,8 +209,8 @@ Switchboard:
 | `whisper_bin`, `whisper_model` | Optional voice input: a whisper.cpp `whisper-cli` program and a `.bin` model. |
 | `phone_port` | Port for the phone page (default 8788; the page is off until you switch it on). |
 | `whisper_device` | `cpu` (default, leaves the graphics card alone) or `gpu`. |
-| `meaning_model`, `meaning_port` | Search by meaning: where the small model's file is (default: downloaded into `~/.local/share/switchboard/models`) and the port it runs on while searching (8094). |
-| `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/switchboard/archive`; can be another drive). |
+| `meaning_model`, `meaning_port` | Search by meaning: where the small model's file is (default: downloaded into `~/.local/share/musterpoint/models`) and the port it runs on while searching (8094). |
+| `archive_dir` | Where *Archive and move its files* puts sessions (default `~/.local/share/musterpoint/archive`; can be another drive). |
 | `groups` | Topic groups for sorting sessions: name → short hint for the model. |
 
 ## Keyboard
@@ -221,16 +225,16 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 - Each tool keeps its chats in its own files: Claude Code in `~/.claude/projects/`, Codex in
   `~/.codex/sessions/`, OpenCode, Goose and Crush in small databases, Qwen Code in `~/.qwen/`, Aider
-  in each project folder. Switchboard **reads** them, and keeps private copies of the other tools'
+  in each project folder. Musterpoint **reads** them, and keeps private copies of the other tools'
   chats so that one list, search and reader work for all. It changes Claude Code's files only when you
   ask: moving a session to its Bin, its archive or another folder.
 - Its own data (your names, favourites, summaries, search index, digests) lives in
-  `~/.local/state/switchboard/`, and its Bin in `~/.local/share/switchboard/bin/`.
-- Sessions opened from Switchboard run inside `tmux`, in a normal-looking terminal
+  `~/.local/state/musterpoint/`, and its Bin in `~/.local/share/musterpoint/bin/`.
+- Sessions opened from Musterpoint run inside `tmux`, in a normal-looking terminal
   window. That is what lets **Phone on/off** type `/remote-control` for you. It only
   types when the session is idle and its input box is empty, so it never answers a
   question or adds to something you're typing.
-- The background helper (`switchboard --watch`, started at login) watches session
+- The background helper (`musterpoint --watch`, started at login) watches session
   status every 2 seconds for alerts, keeps the search index fresh, summarises new sessions,
   and writes the morning digest. An existing summary is kept until you press **Update summary**
   (or tick *Update old summaries by themselves*). Summaries wait while an NVIDIA graphics card is
@@ -245,7 +249,7 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 - Sessions open with Claude Code's Remote Control on, so you can reach them from your phone
   through Anthropic. Set `remote_control` to `false` to switch that off.
-- **Switchboard itself sends nothing out.** No telemetry, no accounts. Its only network calls are to the
+- **Musterpoint itself sends nothing out.** No telemetry, no accounts. Its only network calls are to the
   local model server you configure and, once and only if you say yes, the download of the small search
   model from Hugging Face (checked against its published fingerprint). What you search for never leaves
   your computer. Messages, answers, checks and handovers you send go to your Claude sessions, and so to
@@ -259,12 +263,12 @@ Ctrl+F search · Ctrl+R refresh · F11 full screen · right-click for everything
 
 ## Limitations
 
-- Switchboard reads each tool's own files, which aren't a public interface and may change. If an
+- Musterpoint reads each tool's own files, which aren't a public interface and may change. If an
   update of a tool breaks something, please open an issue.
 - Typing into sessions (answers, messages, handovers, phone) works only with Claude Code so far.
 - A check of "I did it", even with a second opinion, is useful evidence, not proof.
 - Hiding secrets works on recognisable shapes; an ordinary password can be missed.
-- Sending messages, answers and handovers needs sessions opened by Switchboard (in tmux).
+- Sending messages, answers and handovers needs sessions opened by Musterpoint (in tmux).
 - The phone page needs Tailscale and is new; it has had little real-world use.
 - Tested on one setup (Linux Mint, Cinnamon, X11). Reports from other desktops are
   very welcome.
@@ -280,7 +284,7 @@ Fedora and Arch install commands are untested. Bug reports are very welcome.
 
 ## Command line
 
-`switchboard --help` lists everything: `--list`, `--summarise ID`, `--digest`,
+`musterpoint --help` lists everything: `--list`, `--summarise ID`, `--digest`,
 `--reopen`, `--delete/--restore ID`, `--move ID FOLDER`, `--phone-on/--phone-off ID`,
 `--watch/--stop-watch`, `--phone-page/--stop-phone-page` and more.
 

@@ -3,7 +3,7 @@ import os, sys, json, time, subprocess, shutil, sqlite3, errno
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, search, family, config, watch
+from musterpoint import core, search, family, config, watch
 
 L = lambda **k: json.dumps(k) + "\n"
 ss = core.all_sessions()

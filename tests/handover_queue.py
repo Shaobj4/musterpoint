@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import handover as h, core
+import musterpoint.gui as g
+from musterpoint import handover as h, core
 from gi.repository import Gtk, Gdk
 
 live = {}

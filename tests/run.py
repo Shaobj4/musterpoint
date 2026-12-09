@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Switchboard's tests. Each gets its own made-up home folder, deleted afterwards; your own
+"""Run Musterpoint's tests. Each gets its own made-up home folder, deleted afterwards; your own
 sessions, settings and tmux are never touched. Windows open on the screen it is run on: use
 xvfb-run to keep them out of the way.
 
@@ -92,7 +92,7 @@ def main():
         os.makedirs(keep, exist_ok=True)
         args = args[2:]
     names = args or sorted(f[:-3] for f in os.listdir(HERE) if f.endswith(".py") and f != "run.py")
-    top = tempfile.mkdtemp(prefix="switchboard-tests-", dir=keep or None)
+    top = tempfile.mkdtemp(prefix="musterpoint-tests-", dir=keep or None)
     bad = []
     for n in names:
         if not run(n, top):

@@ -3,7 +3,7 @@ import os, sys, json, time, subprocess, traceback
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, handover as h, retire, agents, claims, phone, search, context, activity
+from musterpoint import core, handover as h, retire, agents, claims, phone, search, context, activity
 
 h.SETTLE = 0
 SOCK = "sbtest56"

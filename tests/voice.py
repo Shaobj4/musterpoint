@@ -10,13 +10,13 @@ import shutil
 
 assert shutil.which("pw-record").startswith(H), "fake recorder only"
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import voice, voicesetup as v, mic, config
+import musterpoint.gui as g
+from musterpoint import voice, voicesetup as v, mic, config
 from gi.repository import Gtk
 
 assert config.CONFIG_FILE.startswith(H)
 g.live_sessions = lambda *a, **k: {}
-wavs = lambda: glob.glob(H + "/tmp/switchboard-voice-*.wav")
+wavs = lambda: glob.glob(H + "/tmp/musterpoint-voice-*.wav")
 w = g.Sessions()
 w.set_accept_focus(False)
 w.set_focus_on_map(False)

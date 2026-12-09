@@ -3,7 +3,7 @@ import os, sys, json, time, subprocess, shutil
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core
+from musterpoint import core
 
 # 1 the projects folder is a link to another place: Bin, archive and restore all work
 P = core.PROJECTS
@@ -52,7 +52,7 @@ open(inf, "w").write(json.dumps(i))
 assert core.restore(s["id"])[0] and open(s["path"]).read() == before
 # 4 many moves at once: every one is remembered
 ss = [x for x in core.all_sessions() if os.path.exists(x["path"])]
-code = "import sys;sys.path.insert(0,__import__('os').environ['SB_CODE'])\nfrom switchboard import core\nimport time\nL=core.load_homes\ndef slow():\n    h=L(); time.sleep(.15); return h\ncore.load_homes=slow\ns=[x for x in core.all_sessions() if x['id']==sys.argv[1]][0]\nprint(core.rehome(s,sys.argv[2],{}))"
+code = "import sys;sys.path.insert(0,__import__('os').environ['SB_CODE'])\nfrom musterpoint import core\nimport time\nL=core.load_homes\ndef slow():\n    h=L(); time.sleep(.15); return h\ncore.load_homes=slow\ns=[x for x in core.all_sessions() if x['id']==sys.argv[1]][0]\nprint(core.rehome(s,sys.argv[2],{}))"
 tgt = H + "/newhome"
 os.makedirs(tgt)
 ps = [

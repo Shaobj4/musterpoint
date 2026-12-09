@@ -3,8 +3,8 @@ import os, sys, json, time, subprocess, threading, sqlite3
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, claims as c, todo, context, handover as h, retire, search, voice
-from switchboard.redact import redact
+from musterpoint import core, claims as c, todo, context, handover as h, retire, search, voice
+from musterpoint.redact import redact
 
 P = "Zq7!fakepass"
 bad = 0
@@ -163,7 +163,7 @@ core.note_lost({}, {"a": mk, "b": mk})
 core.note_lost({"a": mk, "b": mk}, {"b": mk})
 assert core.lost_sessions({"b": mk}) == []
 # microphone: recorder dies with its parent, and is started under a limit
-code = "import sys,os,time;sys.path.insert(0,__import__('os').environ['SB_CODE'])\nfrom switchboard import voice\nvoice._recorder=lambda p:['sleep','300.25']\nr=voice.Recording();print(r.proc.pid,flush=True);time.sleep(60)"
+code = "import sys,os,time;sys.path.insert(0,__import__('os').environ['SB_CODE'])\nfrom musterpoint import voice\nvoice._recorder=lambda p:['sleep','300.25']\nr=voice.Recording();print(r.proc.pid,flush=True);time.sleep(60)"
 p = subprocess.Popen([sys.executable, "-B", "-c", code], stdout=subprocess.PIPE, text=True)
 pid = int(p.stdout.readline())
 time.sleep(0.5)

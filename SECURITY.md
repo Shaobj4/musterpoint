@@ -1,6 +1,6 @@
 # Security
 
-Switchboard runs on your own machine and sends no telemetry. By itself it talks only to
+Musterpoint runs on your own machine and sends no telemetry. By itself it talks only to
 the local model server you configure (default `http://127.0.0.1:8080`) and, once and only after you
 say yes, downloads the small search model from Hugging Face, checked against its published SHA-256
 fingerprint before it is kept. The search model runs on your computer: what you search for never

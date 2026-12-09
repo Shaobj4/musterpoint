@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import retire, core
+import musterpoint.gui as g
+from musterpoint import retire, core
 
 retire.TEMP = ("/tmp/sb-t18",)
 from gi.repository import Gtk
@@ -120,7 +120,7 @@ def go():
 
 
 def helper():
-    from switchboard import watch
+    from musterpoint import watch
     import inspect
 
     cls = [c for _, c in inspect.getmembers(watch, inspect.isclass) if hasattr(c, "step")][0]

@@ -5,8 +5,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import phone as p
+import musterpoint.gui as g
+from musterpoint import phone as p
 from gi.repository import Gtk
 
 assert p.FILE.startswith(H) and p.AUTOSTART.startswith(H)
@@ -47,7 +47,7 @@ def end():
     assert not p.settings()["on"] and not os.path.exists(p.AUTOSTART)
     d.destroy()
     r = subprocess.run(
-        [sys.executable, "-B", os.environ["SB_CODE"] + "/bin/switchboard", "--phone-page"],
+        [sys.executable, "-B", os.environ["SB_CODE"] + "/bin/musterpoint", "--phone-page"],
         capture_output=True,
         text=True,
         timeout=20,

@@ -34,7 +34,7 @@ def available():
 
 
 def _guarded(cmd, limit=LIMIT + 5):
-    """Stop cmd by itself at the limit, and if Switchboard dies."""
+    """Stop cmd by itself at the limit, and if Musterpoint dies."""
     if shutil.which("timeout"):
         cmd = ["timeout", "-s", "INT", "-k", "5", str(limit)] + cmd
         if shutil.which("setpriv"):
@@ -48,7 +48,7 @@ def _sweep():
     for n in os.listdir(d):
         p = os.path.join(d, n)
         try:
-            if n.startswith("switchboard-voice-") and n.endswith(".wav") \
+            if n.startswith("musterpoint-voice-") and n.endswith(".wav") \
                     and os.stat(p).st_uid == os.getuid() and time.time() - os.stat(p).st_mtime > 900:
                 os.unlink(p)
         except OSError:
@@ -61,7 +61,7 @@ class Recording:
     def __init__(self):
         _sweep()
         self.loudness = None                          # 0 (silence) to 1, known after stop()
-        fd, self.path = tempfile.mkstemp(prefix="switchboard-voice-", suffix=".wav")   # 0600
+        fd, self.path = tempfile.mkstemp(prefix="musterpoint-voice-", suffix=".wav")   # 0600
         os.close(fd)
         try:
             self.proc = subprocess.Popen(_guarded(_recorder(self.path)), stdin=subprocess.DEVNULL,

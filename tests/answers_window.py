@@ -4,8 +4,8 @@ H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import handover as h, claims, core, nextmsg
+import musterpoint.gui as g
+from musterpoint import handover as h, claims, core, nextmsg
 from gi.repository import Gtk
 import traceback
 

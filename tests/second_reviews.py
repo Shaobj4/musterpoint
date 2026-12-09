@@ -4,7 +4,7 @@ import errno, json, os, shutil, sys, threading, time
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import agents, claims, config, core, phone, search
+from musterpoint import agents, claims, config, core, phone, search
 
 ss = core.all_sessions()
 closed = [x for x in ss if x["id"] not in core.live_sessions()]
@@ -75,7 +75,7 @@ core.snapshot(both, [])
 core.snapshot({"a": both["a"]}, [])                # the helper's older look, saved late
 assert len(json.load(open(core.OPEN_SET))["sessions"]) == 2
 core.live_sessions = real
-# odd entries in Switchboard's own files are ignored, not fatal
+# odd entries in Musterpoint's own files are ignored, not fatal
 json.dump({"x": 1, closed[2]["path"]: 1}, open(core.INDEX, "w"))
 json.dump({closed[2]["id"]: 5}, open(core.HOMES, "w"))
 os.makedirs(agents.DIR, exist_ok=True)

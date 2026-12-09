@@ -18,7 +18,7 @@ import time
 
 from . import core
 
-DIR = os.path.join(core.HOME, ".local", "share", "switchboard", "handovers")
+DIR = os.path.join(core.HOME, ".local", "share", "musterpoint", "handovers")
 END = "END OF HANDOVER"
 SECTIONS = ["Asked for", "Decided and why", "Where things are", "Done", "Tested and not tested",
             "Not finished", "Waiting on the user", "Mistakes to avoid", "Next steps in order"]
@@ -78,7 +78,7 @@ def type_into(lv, text):
         return False, "messages can only be sent to Claude sessions so far"
     pane = core._pane(lv)
     if not pane:
-        return False, "it runs in a plain terminal tab, so Switchboard can't type into it"
+        return False, "it runs in a plain terminal tab, so Musterpoint can't type into it"
     with core.pane_lock(pane) as mine:
         if not mine:
             return False, "another message is being typed into it; try again in a moment"
@@ -151,13 +151,13 @@ def _put(pane, text):
             text = text[:-1] + "\\;"
         return subprocess.run(["tmux", "send-keys", "-t", pane, "-l", "--", text]).returncode == 0
     # As one paste (marked as such), so a line break is never taken as Enter.
-    buf = f"switchboard-{os.getpid()}-{time.time_ns()}"
+    buf = f"musterpoint-{os.getpid()}-{time.time_ns()}"
     if subprocess.run(["tmux", "load-buffer", "-b", buf, "-"], input=text, text=True).returncode:
         return False
     return subprocess.run(["tmux", "paste-buffer", "-d", "-p", "-r", "-b", buf, "-t", pane]).returncode == 0
 
 
-UNSENT = "Switchboard's request is in its input box but wasn't sent"
+UNSENT = "Musterpoint's request is in its input box but wasn't sent"
 MARK = f"{END}. Then stop, and do no other work."
 
 
@@ -174,7 +174,7 @@ def _ready_pane(lv):
     """(pane, "") when we may press keys in this open session's box, else ("", why not)."""
     pane = core._pane(lv or {})
     if not pane:
-        return "", "Switchboard can't reach its window"
+        return "", "Musterpoint can't reach its window"
     now = next((v for v in core.live_sessions().values() if v["pid"] == lv["pid"]), None)
     if now is None or not core._owns(pane, lv["pid"]):
         return "", "it isn't open any more"
@@ -243,7 +243,7 @@ def start(s, live=None, path=""):
 def never(s, lv):
     """Why this open session can never be asked by typing, or "" if it can, perhaps later."""
     if lv and (lv.get("kind") == "agent" or not core._pane(lv)):
-        return ("it runs in a plain terminal tab, so Switchboard can't type into it. Close it there, "
+        return ("it runs in a plain terminal tab, so Musterpoint can't type into it. Close it there, "
                 "then try again: it will be reopened and asked")
     return ""
 

@@ -3,7 +3,7 @@ import os, sys, json
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
-from switchboard import core, claims as c
+from musterpoint import core, claims as c
 
 assert c.DIR.startswith(H)
 ss = {s["id"]: s for s in core.all_sessions()}

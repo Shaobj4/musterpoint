@@ -1,7 +1,7 @@
-"""Colour themes for Switchboard, from the most popular editor and terminal themes.
+"""Colour themes for Musterpoint, from the most popular editor and terminal themes.
 
 "System" (the default) follows your desktop theme. Every other theme repaints
-Switchboard's own windows only; the rest of your desktop is untouched. Colours are
+Musterpoint's own windows only; the rest of your desktop is untouched. Colours are
 each theme's official palette.
 
 Each theme: kind (dark/light), bg (main background), bg2 (sidebar, header, cards),
@@ -100,7 +100,7 @@ for _t in THEMES.values():
 
 
 def theme_css(t):
-    """GTK CSS that repaints Switchboard's windows in theme t."""
+    """GTK CSS that repaints Musterpoint's windows in theme t."""
     c = dict(t, sel=on_accent(t), onred=max(("#ffffff", "#111111"), key=lambda x: contrast(x, t["red"])))
     return """
 @define-color theme_bg_color {bg};

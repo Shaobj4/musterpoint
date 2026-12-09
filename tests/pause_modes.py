@@ -7,8 +7,8 @@ assert H == os.environ["SB_TEST_HOME"]
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import core
+import musterpoint.gui as g
+from musterpoint import core
 from gi.repository import Gtk, Gdk
 
 ss = core.all_sessions()

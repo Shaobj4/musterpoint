@@ -6,8 +6,8 @@ os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
 sys.path.insert(0, os.environ["SB_CODE"])
 sys.excepthook = lambda *a: (traceback.print_exception(*a), os._exit(4))
 from gi.repository import GLib
-import switchboard.gui as g
-from switchboard import core, handover as h, agents
+import musterpoint.gui as g
+from musterpoint import core, handover as h, agents
 from gi.repository import Gtk, Gdk
 
 live = {}
@@ -216,7 +216,7 @@ def s5(t):
     assert sum("Claude sessions only" in k and not v for k, v in L.items()) >= 6, L
     assert not w.act["bin"].get_sensitive()
     # new session with another tool
-    from switchboard.newsession import NewSessionDialog
+    from musterpoint.newsession import NewSessionDialog
 
     d = NewSessionDialog(w, folder=H)
     d.set_accept_focus(False)
