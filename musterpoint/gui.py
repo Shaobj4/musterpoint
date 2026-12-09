@@ -33,6 +33,7 @@ from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
 from . import (activity, agents, claims, config, context, family, handover, mic, nextmsg, pickup, retire,   # noqa: E402
                todo)
 from .badges import badge                      # noqa: E402
+from . import help as helptext                 # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -366,6 +367,7 @@ class Sessions(Gtk.Window):
         if label:
             box.pack_start(Gtk.Label(label=label), False, False, 0)
         b.add(box)
+        tip = tip or helptext.tip(label or "")
         if tip:
             b.set_tooltip_text(tip)
         if cb:
@@ -595,6 +597,8 @@ class Sessions(Gtk.Window):
         if end:
             row.pack_end(Gtk.Label(label=end), False, False, 0)
         b.add(row)
+        if helptext.tip(label):
+            b.set_tooltip_text(helptext.tip(label))
         b.connect("clicked", lambda *_: cb())
         return b
 
@@ -616,7 +620,7 @@ class Sessions(Gtk.Window):
             for n, (_sec, icon, label, short, cb) in enumerate(self.menu_items()):
                 b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
                 b.get_style_context().add_class("sb-tile")
-                b.set_tooltip_text(label)
+                b.set_tooltip_text(label + (": " + helptext.tip(label) if helptext.tip(label) else ""))
                 v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
                 im = Gtk.Image.new_from_icon_name("user-trash-symbolic" if icon == "BIN" else icon,
                                                   Gtk.IconSize.LARGE_TOOLBAR)
@@ -2760,8 +2764,9 @@ class Sessions(Gtk.Window):
             k.show()
             v.show()
         self.d_open.get_child().get_children()[-1].set_label("Show" if lv else "Open")
+        self.d_open.set_tooltip_text(helptext.tip("Show" if lv else "Open"))
         self.d_hand.set_sensitive(agents.agent_of(s) == "claude")
-        self.d_hand.set_tooltip_text(None if agents.agent_of(s) == "claude" else
+        self.d_hand.set_tooltip_text(helptext.tip("Hand over") if agents.agent_of(s) == "claude" else
                                      "Hand over works only with Claude sessions so far")
         self.d_open.set_sensitive(True)
         self.d_sum.show()
@@ -3237,9 +3242,12 @@ class Sessions(Gtk.Window):
         m = Gtk.Menu()
 
         def add(label, cb, sensitive=True, menu=m, why=""):
+            more = helptext.tip(label)               # shown when you hover over it
             if why and not sensitive:
                 label += f"   ({why})"                # say why it can't be used
             it = Gtk.MenuItem(label=label)
+            if more:
+                it.set_tooltip_text(more)
             it.connect("activate", lambda *_: cb())
             it.set_sensitive(sensitive)
             menu.append(it)
@@ -3481,8 +3489,8 @@ class Sessions(Gtk.Window):
         fc.set_margin_start(26)
         box.add(fc)
         rc = Gtk.CheckButton(label="Show part 2 in the Claude app (Remote Control)")
-        rc.set_tooltip_text("Part 2 opens with Remote Control on, so you can follow it on your phone "
-                            "or in the Claude app as well as here.")
+        for w in (one, chk, three, two, rc):
+            w.set_tooltip_text(helptext.tip(w.get_label()))
         rc.set_active(remote_default())
         box.add(rc)
         label("Anything to add for part 2? (optional)")

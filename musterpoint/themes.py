@@ -138,6 +138,10 @@ entry selection {{ background: {accent}; color: {sel}; }}
 paned > separator {{ background: {border}; }}
 popover, popover.background, menu, .menu, .context-menu {{ background-color: {bg2};
     color: {fg}; border-color: {border}; }}
+tooltip, tooltip.background, tooltip.background.csd {{ background: {fg}; color: {bg};
+    border: 1px solid {border}; border-radius: 6px; box-shadow: none; text-shadow: none; opacity: 1; }}
+tooltip decoration {{ background: transparent; box-shadow: none; }}
+tooltip *, tooltip label {{ color: {bg}; background: transparent; text-shadow: none; opacity: 1; }}
 menuitem, modelbutton {{ color: {fg}; text-shadow: none; }}
 menuitem:hover, modelbutton:hover {{ background-color: {accent}; color: {sel}; }}
 menuitem:disabled, menuitem:disabled label, menuitem:disabled:hover, menuitem accelerator,
@@ -151,7 +155,6 @@ checkbutton check, radiobutton radio {{ background: {bg2}; border-color: {dim}; 
 checkbutton check:checked {{ background: {accent}; color: {sel}; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: {border}; }}
-tooltip, tooltip.background {{ background: {bg2}; color: {fg}; }}
 .sb-side {{ background-color: {bg2}; }}
 .sb-nav row:selected {{ background-color: {accent}; color: {sel}; }}
 """.format(**c)

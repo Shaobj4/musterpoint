@@ -17,6 +17,13 @@ main() {
   mkdir "$TMP/sb"
   tar -xzf "$TMP/sb.tar.gz" -C "$TMP/sb" --strip-components=1
   [ -f "$TMP/sb/install.sh" ] || { echo "The download looks wrong. Nothing was installed."; exit 1; }
+  # Musterpoint was called Switchboard until 0.10.0: move its folder first, so the download
+  # doesn't make a new, empty one beside your data (install.sh moves the others).
+  OLD="$HOME/.local/share/switchboard"; NEWD="$HOME/.local/share/musterpoint"
+  if { [ -e "$OLD" ] || [ -L "$OLD" ]; } && [ ! -L "$OLD" -o "$(readlink -f "$OLD")" != "$(readlink -f "$NEWD" 2>/dev/null)" ] \
+      && [ ! -e "$NEWD" ] && [ ! -L "$NEWD" ]; then
+    mv -T "$OLD" "$NEWD" && { ln -s "$NEWD" "$OLD" || mv -T "$NEWD" "$OLD"; }
+  fi
   mkdir -p "$(dirname "$SRC")"
   rm -rf "$SRC"
   mv "$TMP/sb" "$SRC"

@@ -67,12 +67,40 @@ fi
 # Musterpoint was called Switchboard until 0.10.0: its folders move to the new name once, and the
 # old name stays as a link to the new folder, so nothing that remembers an old path breaks.
 OLD_LAUNCHER=0
-[ -e "$BIN/switchboard" ] || [ -L "$BIN/switchboard" ] && OLD_LAUNCHER=1
-for parent in "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/.local/state" "$HOME/.local/share"; do
-  if [ -d "$parent/switchboard" ] && [ ! -L "$parent/switchboard" ] && [ ! -e "$parent/musterpoint" ]; then
-    mv "$parent/switchboard" "$parent/musterpoint" && ln -s "$parent/musterpoint" "$parent/switchboard"
-    echo "Moved your settings and data: $parent/switchboard is now $parent/musterpoint"
+if [ -e "$BIN/switchboard" ] || [ -L "$BIN/switchboard" ]; then OLD_LAUNCHER=1; fi
+move_old() {
+  local old="$1/switchboard" new="$1/musterpoint" extra
+  [ -e "$old" ] || [ -L "$old" ] || return 0                       # nothing under the old name
+  if [ -L "$old" ] && [ "$(readlink -f "$old")" = "$(readlink -f "$new" 2>/dev/null)" ]; then
+    return 0                                                         # moved before
   fi
+  if [ -e "$new" ] || [ -L "$new" ]; then
+    # An older get.sh made the new folder only for the download (source) or the app: those go
+    # in with the rest, then the whole folder moves.
+    extra="$(ls -A "$new" 2>/dev/null | grep -vxE 'source|app' || true)"
+    if [ -d "$new" ] && [ ! -L "$new" ] && [ -z "$extra" ] && [ -d "$old" ]; then
+      for e in source app; do
+        if [ -e "$new/$e" ]; then rm -rf "${old:?}/$e" && mv -T "$new/$e" "$old/$e"; fi
+      done
+      rmdir "$new"
+    else
+      echo "Note: $old and $new both exist, so neither was changed. Musterpoint uses $new."
+      return 0
+    fi
+  fi
+  if ! mv -T "$old" "$new"; then
+    echo "Couldn't move $old to $new: it was left as it is."
+    return 0
+  fi
+  if ln -s "$new" "$old"; then
+    echo "Moved your settings and data: $old is now $new"
+  else
+    mv -T "$new" "$old"
+    echo "Couldn't leave a link at $old, so it was put back as it was."
+  fi
+}
+for parent in "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/.local/state" "$HOME/.local/share"; do
+  move_old "$parent"
 done
 if [ $OLD_LAUNCHER = 1 ]; then         # the old helper, started under the old name, stops here
   "$BIN/switchboard" --stop-watch >/dev/null 2>&1 || true
@@ -88,14 +116,16 @@ find "$NEW" -name __pycache__ -prune -exec rm -rf {} +
 sed -i "1s|.*|#!$PY|" "$NEW/bin/musterpoint"     # the Python that was just checked
 for d in musterpoint bin data; do rm -rf "${APP:?}/$d" && mv "$NEW/$d" "$APP/$d"; done
 rm -rf "$NEW" "${APP:?}/switchboard"                # (the code under its old name)
-ln -sf "$APP/bin/musterpoint" "$BIN/musterpoint"
+ln -sfnT "$APP/bin/musterpoint" "$BIN/musterpoint"
 # The old command keeps working for anyone who had it: a keyboard shortcut, a script.
-[ $OLD_LAUNCHER = 1 ] && ln -sfn "$APP/bin/musterpoint" "$BIN/switchboard"
+if [ $OLD_LAUNCHER = 1 ]; then ln -sfnT "$APP/bin/musterpoint" "$BIN/switchboard"; fi
 rm -f "$HOME/.local/share/applications/switchboard.desktop" "$HOME/.config/autostart/switchboard-helper.desktop"
-if [ -f "$HOME/.config/autostart/switchboard-phone.desktop" ]; then
-  sed 's|switchboard|musterpoint|g; s|Switchboard|Musterpoint|g' "$HOME/.config/autostart/switchboard-phone.desktop" \
-    > "$HOME/.config/autostart/musterpoint-phone.desktop" && rm -f "$HOME/.config/autostart/switchboard-phone.desktop"
-fi
+for what in phone reopen; do          # (a reopen after a restart may be waiting: keep it, renamed)
+  if [ -f "$HOME/.config/autostart/switchboard-$what.desktop" ]; then
+    sed 's|switchboard|musterpoint|g; s|Switchboard|Musterpoint|g' "$HOME/.config/autostart/switchboard-$what.desktop" \
+      > "$HOME/.config/autostart/musterpoint-$what.desktop" && rm -f "$HOME/.config/autostart/switchboard-$what.desktop"
+  fi
+done
 cp "$HERE/data/musterpoint.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/musterpoint.svg"
 # Picture versions too, for docks and panels that prefer them over SVG
 "$PY" - "$HERE/data/musterpoint.svg" "$HOME/.local/share/icons/hicolor" <<'PY' || true

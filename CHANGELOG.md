@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.1
+
+- **Every menu choice explains itself.** Hover over any item in the right-click menu, the ☰ menu, the
+  buttons under the list or the Hand over window, and a box says in a few plain sentences what it does
+  and when to use it. A test makes sure new choices get an explanation too.
+- **Hover boxes are easy to read in every theme**: one solid box in the theme's text colour with its
+  background colour as the writing (at least 5.4:1 contrast in all 51 themes).
+- **Safer update from Switchboard** (found by a Kimi review through OpenCode): the one-line install no
+  longer leaves your data behind under the old name; a data folder that is a link to another drive
+  moves as a link; a move that fails is said, and undone if the link can't be left; a reopen waiting
+  after a restart is kept; launcher paths are always replaced cleanly. A new test runs the real
+  installer for each case.
+- The explanations say exactly what each choice does (what Next message fills in, which sessions Pause
+  and Reopen cover, what Hand over keeps), and the Open/Show and Hand over buttons keep theirs.
+
 ## 0.10.0: Switchboard is now Musterpoint
 
 There are dozens of projects called Switchboard on GitHub, so this one now has a name of its own. A

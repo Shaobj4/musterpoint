@@ -19,9 +19,13 @@ def _move_old_folders():
     for parent in (cfg, os.path.join(HOME, ".local", "state"), os.path.join(HOME, ".local", "share")):
         old, new = os.path.join(parent, "switchboard"), os.path.join(parent, "musterpoint")
         try:
-            if os.path.isdir(old) and not os.path.islink(old) and not os.path.lexists(new):
-                os.rename(old, new)
+            if not os.path.lexists(old) or os.path.lexists(new):
+                continue                              # nothing to move, or done (or both there: left alone)
+            os.rename(old, new)                       # (a folder, or a link to one elsewhere)
+            try:
                 os.symlink(new, old)
+            except OSError:
+                os.rename(new, old)                   # no link: put it back as it was
         except OSError:
             pass
 
