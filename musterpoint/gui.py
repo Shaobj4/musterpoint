@@ -1285,6 +1285,162 @@ class Sessions(Gtk.Window):
                 self.nav.select_row(r)
         self.go_to(sid)
 
+    # ---- Plans, limits and billing (on the Usage page) ----------------------------------
+
+    def render_limits(self, ask=False):
+        from . import limits
+        box = getattr(self, "_limits_box", None)
+        if box is None:
+            return
+        for c in box.get_children():
+            box.remove(c)
+        l = Gtk.Label(xalign=0, margin_start=16, label="Reading your plans' limits…")
+        l.get_style_context().add_class("sb-dim")
+        box.pack_start(l, False, False, 0)
+        box.show_all()
+
+        def work():
+            try:
+                tools = limits.all_tools(list(self.sessions), ask_opencode=ask)
+            except Exception as e:
+                tools = e
+            GLib.idle_add(lambda: (self._fill_limits(tools), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_limits(self, tools):
+        from . import limits
+        box = self._limits_box
+        for c in box.get_children():
+            box.remove(c)
+        if isinstance(tools, Exception):
+            e = Gtk.Label(xalign=0, margin_start=16, label=f"Couldn't read your limits: {tools}")
+            box.pack_start(e, False, False, 0)
+            box.show_all()
+            return
+        head = Gtk.Box(spacing=8, margin_start=16, margin_end=16)
+        h = Gtk.Label(xalign=0)
+        h.set_markup("<b>Plans, limits and billing</b> <small><span alpha='60%'>read from each tool's own files on "
+                     "this computer; no password is used</span></small>")
+        head.pack_start(h, True, True, 0)
+        r = self._btn("Refresh", "view-refresh-symbolic", "Read every tool's limits again (OpenCode is asked "
+                      "through its own local server).", lambda: self.render_limits(ask=True))
+        head.pack_end(r, False, False, 0)
+        box.pack_start(head, False, False, 0)
+        for t in tools:
+            box.pack_start(self._limits_card(t), False, False, 0)
+        box.show_all()
+
+    def _when(self, ts, with_day=True):
+        if not ts:
+            return "?"
+        lt = time.localtime(ts)
+        if time.strftime("%Y%m%d", lt) == time.strftime("%Y%m%d"):
+            return "today " + time.strftime("%H:%M", lt)
+        return time.strftime("%a %d %b %H:%M" if with_day else "%d %b", lt)
+
+    def _limits_card(self, t):
+        from . import limits
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=14, margin_end=14)
+        card.get_style_context().add_class("sb-card")
+        top = Gtk.Box(spacing=8)
+        title = Gtk.Label(xalign=0)
+        title.set_markup(f"<b>{_esc(t['name'])}</b>" + (f"  <small><span alpha='60%'>{_esc(t['plan'])} plan"
+                                                         f"</span></small>" if t.get("plan") else ""))
+        top.pack_start(title, True, True, 0)
+        bill = Gtk.Label(xalign=1)
+        if t.get("billing"):
+            days = max(0, int((t["billing"] - time.time() + 86399) // 86400))
+            bill.set_markup(f"<small>Renews in <b>{days} day{'s' if days != 1 else ''}</b> "
+                            f"({time.strftime('%a %d %b', time.localtime(t['billing']))})"
+                            + ("" if t.get("billing_from") == "you" else " · from OpenCode") + "</small>")
+        else:
+            bill.set_markup("<small><span alpha='60%'>Billing day not set</span></small>")
+        top.pack_start(bill, False, False, 0)
+        sd = self._btn("Billing day…", None, "Type the day of the month your plan renews (on its billing page). "
+                       "Musterpoint then counts down to it.", lambda tool=t["tool"]: self.ask_billing_day(tool))
+        top.pack_start(sd, False, False, 0)
+        if limits.BILLING_PAGES.get(t["tool"]):
+            pg = self._btn("Billing page", "web-browser-symbolic", "Open this plan's billing page in your browser.",
+                           lambda u=t.get("link") or limits.BILLING_PAGES[t["tool"]]: self.open_url(u))
+            top.pack_start(pg, False, False, 0)
+        card.pack_start(top, False, False, 0)
+        for w in t["windows"]:
+            row = Gtk.Box(spacing=10)
+            n = Gtk.Label(xalign=0, label=w["name"])
+            n.set_size_request(110, -1)
+            row.pack_start(n, False, False, 0)
+            bar = Gtk.LevelBar(min_value=0, max_value=100, value=min(100, max(0, w["percent"])))
+            bar.set_size_request(220, -1)
+            bar.set_valign(Gtk.Align.CENTER)
+            row.pack_start(bar, False, False, 0)
+            txt = Gtk.Label(xalign=0)
+            txt.set_markup(f"<b>{w['percent']:.0f}%</b> used · resets {_esc(self._when(w['resets']))}"
+                           + (" · <b>limit reached</b>" if w.get("limited") else "")
+                           + f"  <small><span alpha='60%'>as of {_esc(self._when(w['as_of']))}</span></small>")
+            row.pack_start(txt, False, False, 0)
+            card.pack_start(row, False, False, 0)
+        lines = list(t.get("notes") or [])
+        if t["tool"] == "claude" and not t["windows"]:
+            lines.append("Live weekly and 5-hour use: needs Musterpoint's small status line script in Claude "
+                         "(not added yet).")
+        for h in t.get("hits", [])[:3]:
+            k = h["kind"][0].lower() + h["kind"][1:] if not h["kind"].startswith(("Fable", "Opus", "Sonnet")) else h["kind"]
+            lines.append(f"Hit the {k} on {self._when(h['at'])}"
+                         + (f", reset {h['resets']}" if h["resets"] else ""))
+        if t.get("credits"):
+            lines.append(t["credits"].capitalize())
+        for m in t.get("models", [])[:6]:
+            name = m[0].split("/", 1)[-1]
+            tok = f"{m[1] / 1e6:.1f} M" if m[1] >= 1e6 else f"{m[1] / 1e3:.1f} k"
+            lines.append(f"{name}: {tok} tokens, {m[3]} repl{'ies' if m[3] != 1 else 'y'}"
+                         + (f", ${m[2]:.2f} at list price" if m[2] else ", free") + " (last 7 days)")
+        if t.get("models") and t.get("plan") == "Go":
+            lines.append("On Go you pay the plan price; list prices show what the use would cost without it.")
+        for x in lines:
+            l = Gtk.Label(xalign=0, label="• " + x)
+            l.set_line_wrap(True)
+            l.get_style_context().add_class("sb-dim")
+            card.pack_start(l, False, False, 0)
+        src = Gtk.Label(xalign=0)
+        src.set_markup(f"<small><span alpha='50%'>From: {_esc(t['source'])}</span></small>")
+        card.pack_start(src, False, False, 0)
+        return card
+
+    def ask_billing_day(self, tool):
+        from . import limits
+        d = Gtk.Dialog(title="Billing day", transient_for=self, modal=True, use_header_bar=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Don't count down", 2)
+        ok = d.add_button("Save", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        l = Gtk.Label(xalign=0, label="Which day of the month does this plan renew? (It's on the plan's billing page.)")
+        l.set_line_wrap(True)
+        box.add(l)
+        spin = Gtk.SpinButton.new_with_range(1, 31, 1)
+        spin.set_value(limits.billing_day(tool) or 1)
+        box.add(spin)
+        d.get_content_area().add(box)
+        d.show_all()
+        r = d.run()
+        day = int(spin.get_value())
+        d.destroy()
+        if r == Gtk.ResponseType.OK:
+            limits.set_billing_day(tool, day)
+        elif r == 2:
+            limits.set_billing_day(tool, None)
+        else:
+            return
+        self.render_limits()
+
+    def open_url(self, url):
+        if not url.startswith("https://"):
+            return
+        try:
+            Gtk.show_uri_on_window(self, url, Gdk.CURRENT_TIME)
+        except GLib.Error as e:
+            self.say(f"  ❌ couldn't open {url}: {e.message}")
+
     # ---- Usage ---------------------------------------------------------------------
 
     def build_usage(self):
@@ -1303,6 +1459,9 @@ class Sessions(Gtk.Window):
                      "<b>read</b> = what it read, mostly re-reading the conversation so far. "
                      "Counted from your own session files.</span></small>")
         self.usage_box.pack_start(t, False, False, 0)
+        self._limits_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_bottom=8)
+        self.usage_box.pack_start(self._limits_box, False, False, 0)
+        self.render_limits()
 
         def tot(rows, n):
             cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - (n - 1) * 86400))

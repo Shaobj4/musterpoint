@@ -77,6 +77,8 @@ The tools Musterpoint can't type into yet are read from their own files, so noth
   files it made.
 - **Summaries by a local model** on your own computer (optional): what each session is about, what got
   done, what is left, what is waiting on you. **Today**: a short daily digest.
+- **Plans, limits and billing**: each tool's weekly and 5-hour use, reset times, credits, OpenCode use
+  per model, and a countdown to each billing day, read from the tools' own files.
 - **Machine**: what is using your processor, graphics card and memory, grouped by the session that
   started it, with Pause, Resume and a **Game mode** that frees the computer for a game.
 - **Usage**: tokens per day and per session, counted from your own files. **Context meter**: how full

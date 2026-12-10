@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0: plans, limits and billing
+
+- **The Usage page shows each tool's limits**, read from the tool's own files on your computer, never with
+  your password: Codex's weekly (and 5-hour) use, reset time and credits from its session files; Claude's
+  limit hits from your conversations ("hit the Fable limit … reset …") and its plan; OpenCode's 5-hour,
+  weekly and monthly allowance with reset times (asked of OpenCode's own local server), and tokens and
+  list-price cost per model for the last 7 days. Each number says how old it is.
+- **Billing-day countdowns**: type the day each plan renews once ("Billing day…"); OpenCode Go's comes from
+  its monthly reset. A link opens each plan's billing page.
+- Ready for live Claude numbers: if Musterpoint's status line script writes them, the weekly and 5-hour
+  use show too.
+
 ## 0.11.2
 
 - The Machine page never shows everything as idle when two readings come close together (one less than a
