@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import time
 from datetime import date as dt_date
 
@@ -30,7 +31,8 @@ import threading                              # noqa: E402
 import gi                                     # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf    # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf, PangoCairo    # noqa: E402
 from . import (activity, agents, claims, config, context, family, handover, mic, nextmsg, pickup, retire,   # noqa: E402
                todo)
 from .badges import badge                      # noqa: E402
@@ -104,6 +106,79 @@ def _text_sort(col):
         x, y = (model[a][col] or "").casefold(), (model[b][col] or "").casefold()
         return (x > y) - (x < y)
     return cmp
+
+
+class Gauge(Gtk.DrawingArea):
+    """A round gauge with a 10-minute line under it: the level at a glance."""
+
+    def __init__(self, title):
+        super().__init__()
+        self.title, self.pct, self.big, self.sub, self.hist = title, None, "…", "", []
+        self.set_size_request(132, 182)
+        self.connect("draw", self.on_draw)
+
+    def set(self, pct, big, sub="", hist=()):
+        self.pct, self.big, self.sub, self.hist = pct, big, sub, list(hist)
+        self.queue_draw()
+
+    @staticmethod
+    def level_colour(pct):
+        hexcol = GREEN if pct is None or pct < 60 else AMBER if pct < 85 else RED
+        h = hexcol.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+    def _text(self, cr, text, size, bold, x, y, alpha=1.0, fg=None, width=None):
+        lay = PangoCairo.create_layout(cr)
+        fd = Pango.FontDescription.from_string("Sans " + ("Bold " if bold else "") + f"{size}")
+        lay.set_font_description(fd)
+        lay.set_text(text, -1)
+        if width:
+            lay.set_width(int(width * Pango.SCALE))
+            lay.set_ellipsize(Pango.EllipsizeMode.END)
+            lay.set_alignment(Pango.Alignment.CENTER)
+        w, h = lay.get_pixel_size()
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, alpha)
+        cr.move_to(x - (width / 2 if width else w / 2), y - h / 2)
+        PangoCairo.show_layout(cr, lay)
+
+    def on_draw(self, w, cr):
+        import math
+        W, H = w.get_allocated_width(), w.get_allocated_height()
+        fg = w.get_style_context().get_color(w.get_state_flags())
+        cx, cy, r = W / 2, 80, 46
+        self._text(cr, self.title.upper(), 8, True, cx, 14, 0.6, fg, W - 12)
+        cr.new_path()                                 # (the text leaves a pen position behind)
+        cr.set_line_width(10)
+        cr.set_line_cap(1)                            # round ends
+        a0, a1 = 0.75 * math.pi, 2.25 * math.pi
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.13)
+        cr.arc(cx, cy, r, a0, a1)
+        cr.stroke()
+        if self.pct is not None:
+            col = self.level_colour(self.pct)
+            cr.set_source_rgb(*col)
+            cr.new_path()
+            cr.arc(cx, cy, r, a0, a0 + (a1 - a0) * max(0.0, min(1.0, self.pct / 100)))
+            cr.stroke()
+        self._text(cr, self.big, 15, True, cx, cy - 3, 1.0, fg, 2 * r - 10)
+        if self.sub:                                  # in the gap at the bottom of the ring, full width
+            self._text(cr, self.sub, 8, False, cx, cy + 40, 0.7, fg, W - 14)
+        cr.new_path()
+        pts = [p for p in self.hist if p is not None][-120:]
+        if len(pts) > 1:                              # the last 10 minutes
+            x0, x1, y0, y1 = 14, W - 14, H - 8, H - 34
+            cr.set_line_width(1.6)
+            cr.set_source_rgba(*self.level_colour(max(pts[-12:])), 0.9)
+            for i, v in enumerate(pts):
+                x = x0 + (x1 - x0) * i / (len(pts) - 1)
+                y = y0 + (y1 - y0) * max(0.0, min(100.0, v)) / 100
+                (cr.move_to if i == 0 else cr.line_to)(x, y)
+            cr.stroke()
+            cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.12)
+            cr.set_line_width(1)
+            cr.move_to(x0, y0)
+            cr.line_to(x1, y0)
+            cr.stroke()
 
 
 class WrapBox(Gtk.FlowBox):
@@ -1028,8 +1103,15 @@ class Sessions(Gtk.Window):
             time.sleep(0.25)
         elif getattr(self, "_mach", None) and time.time() - self._sampler.at < 1.0:
             return self._mach                         # too soon to say how busy anything is: reuse
-        self._mach = machine.sample(self._sampler, dict(self.live), list(self.sessions))
-        return self._mach
+        from . import hardware
+        m = machine.sample(self._sampler, dict(self.live), list(self.sessions))
+        try:
+            m["hw"] = hardware.levels()
+            m["modes"], m["mode"] = hardware.power_modes()
+        except Exception:
+            m["hw"], m["modes"], m["mode"] = {}, None, None
+        self._mach = m
+        return m
 
     @staticmethod
     def _gb(n):
@@ -1079,6 +1161,8 @@ class Sessions(Gtk.Window):
     def _load_done(self, m):
         self._sampling = False
         btn = self.load_btn
+        if not isinstance(m, Exception):
+            self._remember(m)
         if isinstance(m, Exception):
             btn.set_label("load: ?")
             btn.set_tooltip_text(f"Couldn't read the machine's load: {m}")
@@ -1096,6 +1180,69 @@ class Sessions(Gtk.Window):
             btn.show()
         if self.view_key == "machine" and self.pages.get_visible_child_name() == "machine":
             self.render_machine(fresh=False)
+
+    def _remember(self, m):
+        """Keep the last 10 minutes of each level for the gauges' lines."""
+        from collections import deque
+        h = self.__dict__.setdefault("_hist", {})
+        for k, v in self._levels(m).items():
+            h.setdefault(k, deque(maxlen=120)).append(v[0])
+
+    def _levels(self, m):
+        """{gauge: (percent, big text, small text)} from one reading."""
+        g, hw = m.get("gpu") or {}, m.get("hw") or {}
+        out = {}
+        sub = []
+        if m.get("temp"):
+            sub.append(f"{m['temp']:.0f}°C")
+        if hw.get("cpu_mhz"):
+            sub.append(f"{hw['cpu_mhz'] / 1000:.1f} GHz")
+        if hw.get("cpu_watts"):
+            sub.append(f"{hw['cpu_watts']:.0f} W")
+        out["cpu"] = (m["cpu"], f"{m['cpu']:.0f}%" if m["cpu"] is not None else "…", " · ".join(sub))
+        if g:
+            sub = [f"{g['temp']:.0f}°C"] if g.get("temp") else []
+            if g.get("power"):
+                sub.append(f"{g['power']:.0f} W")
+            out["gpu"] = (g.get("util"), f"{g['util']:.0f}%" if g.get("util") is not None else "?", " · ".join(sub))
+            if g.get("mem_total"):
+                pct = 100 * g["mem_used"] / g["mem_total"]
+                out["vram"] = (pct, self._gb(g["mem_used"]), f"of {self._gb(g['mem_total'])}")
+        elif m.get("igpu") is not None:
+            out["gpu"] = (m["igpu"], f"{m['igpu']}%", "built-in")
+        if m.get("mem_total"):
+            pct = 100 * m["mem_used"] / m["mem_total"]
+            sw = f" · swap {self._gb(hw['swap_used'])}" if hw.get("swap_used") else ""
+            out["mem"] = (pct, self._gb(m["mem_used"]), f"of {self._gb(m['mem_total'])}{sw}")
+        fans = hw.get("fans") or []
+        if fans:
+            pcts = [100 * f["rpm"] / f["max"] for f in fans if f.get("max")]
+            avg = sum(f["rpm"] for f in fans) / len(fans)
+            mode = {"max": "Max", "auto": "Auto", "manual": "Manual"}.get(hw.get("fan_mode"), "")
+            out["fans"] = (sum(pcts) / len(pcts) if pcts else None, f"{avg / 1000:.1f}k", f"rpm · {mode}".strip(" ·"))
+        return out
+
+    GAUGES = (("cpu", "Processor"), ("gpu", "Graphics"), ("mem", "Memory"), ("vram", "Graphics memory"),
+              ("fans", "Fans"))
+
+    def _fill_gauges(self, m):
+        lv, hist = self._levels(m), getattr(self, "_hist", {})
+        for k, gauge in getattr(self, "_gauges", {}).items():
+            if k in lv:
+                gauge.set(lv[k][0], lv[k][1], lv[k][2], hist.get(k, ()))
+        info = getattr(self, "_mach_info", None)
+        if info:
+            hw, bits = m.get("hw") or {}, []
+            if hw.get("drives"):
+                bits.append("Drives " + " · ".join(f"{t:.0f}°C" for t in hw["drives"]))
+            b = hw.get("battery")
+            if hw.get("mains") is not None or b:
+                bits.append(("On mains" if hw.get("mains") else "On battery")
+                            + (f", battery {b['percent']:.0f}% ({b['status'].lower()})" if b else ""))
+            if hw.get("cpu_mhz_max"):
+                bits.append(f"processor up to {hw['cpu_mhz_max'] / 1000:.1f} GHz")
+            info.set_text("  ·  ".join(bits))
+        self._fill_controls(m)
 
     def go_machine(self):
         for r in self.nav.get_children():
@@ -1121,8 +1268,7 @@ class Sessions(Gtk.Window):
                 l = getattr(self, "_mach_nums", {}).get(g["key"])
                 if l:
                     l.set_markup(self._mach_numbers(g))
-            for k, l in getattr(self, "_mach_tiles", {}).items():
-                l.set_markup(self._mach_tile(m, k))
+            self._fill_gauges(m)
             return
         self._mach_sig, self._mach_nums, self._mach_tiles = sig, {}, {}
         box = self.machine_box
@@ -1134,21 +1280,27 @@ class Sessions(Gtk.Window):
                      "now, and which session started it. Pausing freezes a job where it is; Resume carries "
                      "on from the same point.</span></small>")
         box.pack_start(t, False, False, 0)
-        tiles = WrapBox(margin_start=14, margin_end=14)    # wraps onto a second line when narrow
-        tiles.set_homogeneous(True)
+        tiles = WrapBox(margin_start=14, margin_end=14)    # wraps onto more lines when narrow
         tiles.set_min_children_per_line(2)
         tiles.set_max_children_per_line(5)
-        for k in ("cpu", "gpu", "vram", "mem", "temp"):
-            if k in ("gpu", "vram") and not m["gpu"] and (k == "vram" or m["igpu"] is None):
+        tiles.set_column_spacing(10)
+        self._gauges = {}
+        have = self._levels(m)
+        for k, title in self.GAUGES:
+            if k not in have:
                 continue
-            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            g = Gauge(title)
+            c = Gtk.Box()
             c.get_style_context().add_class("sb-card")
-            l = Gtk.Label(xalign=0)
-            l.set_markup(self._mach_tile(m, k))
-            self._mach_tiles[k] = l
-            c.pack_start(l, False, False, 0)
+            c.pack_start(g, True, True, 0)
+            self._gauges[k] = g
             tiles.pack_start(c, True, True, 0)
         box.pack_start(tiles, False, False, 0)
+        self._mach_info = Gtk.Label(xalign=0, margin_start=18, margin_end=16)
+        self._mach_info.set_line_wrap(True)
+        self._mach_info.get_style_context().add_class("sb-dim")
+        box.pack_start(self._mach_info, False, False, 0)
+        box.pack_start(self._mach_controls(m), False, False, 0)
 
         gm = Gtk.Box(spacing=12, margin_start=14, margin_end=14, margin_top=4)
         gm.get_style_context().add_class("sb-card")
@@ -1190,6 +1342,207 @@ class Sessions(Gtk.Window):
         for g in shown:
             box.pack_start(self._mach_card(g), False, False, 0)
         box.show_all()
+        self._fill_gauges(m)
+
+    # ---- Machine controls: power mode, fans, sleep ------------------------------------------
+
+    MODE_NAMES = {"power-saver": "🍃 Power saver", "balanced": "⚖ Balanced", "performance": "🚀 Performance"}
+
+    def _mach_controls(self, m):
+        from . import hardware
+        card = Gtk.Grid(column_spacing=12, row_spacing=10, margin_start=14, margin_end=14, margin_top=4)
+        card.get_style_context().add_class("sb-card")
+        self._ctl, row = {}, 0
+
+        def head(text, tip):
+            l = Gtk.Label(xalign=0, label=text)
+            l.set_tooltip_text(tip)
+            l.get_style_context().add_class("sb-dim")
+            card.attach(l, 0, row, 1, 1)
+
+        head("Power mode", "How much power the processor may use. Power saver runs cooler and quieter.")
+        seg = Gtk.Box()
+        seg.get_style_context().add_class("linked")
+        for mode in m.get("modes") or []:
+            b = Gtk.ToggleButton(label=self.MODE_NAMES.get(mode, mode))
+            b.connect("toggled", self._on_mode, mode)
+            seg.add(b)
+            self._ctl["mode:" + mode] = b
+        if not m.get("modes"):
+            seg.add(Gtk.Label(label="not available here (needs power-profiles-daemon)"))
+        card.attach(seg, 1, row, 1, 1)
+        row += 1
+
+        head("Fans", "Auto: the laptop's own fan curve. Max: full speed (a restart puts them back to auto).")
+        fseg = Gtk.Box()
+        fseg.get_style_context().add_class("linked")
+        can = hardware.fan_command() is not None
+        for mode, label in (("auto", "Auto"), ("max", "🌀 Max")):
+            b = Gtk.ToggleButton(label=label)
+            b.set_sensitive(can)
+            b.connect("toggled", self._on_fans, mode)
+            fseg.add(b)
+            self._ctl["fans:" + mode] = b
+        if not can:
+            fseg.set_tooltip_text("No fan control is set up: name your fan command in the settings "
+                                  "(fan_command, with {mode} for auto or max)")
+        card.attach(fseg, 1, row, 1, 1)
+        row += 1
+
+        head("Sleep", "Put the laptop to sleep now, or once your sessions have finished their work.")
+        sbox = WrapBox(hexpand=True)
+        sbox.set_max_children_per_line(6)
+        tool = hardware.sleep_tool()
+        self._wake = Gtk.ComboBoxText()
+        for wid, label in (("", "wake: as usual"), ("in:30", "wake in 30 min"), ("in:60", "wake in 1 hour"),
+                           ("in:120", "wake in 2 hours"), ("at:07:00", "wake at 07:00"),
+                           ("at:08:00", "wake at 08:00"), ("none", "don't wake")):
+            self._wake.append(wid, label)
+        self._wake.set_active_id("")
+        self._wake.set_tooltip_text("When to wake it up again (as usual = 5 minutes before your next alarm, "
+                                    "else 07:30)" if tool else "Needs a sleep tool (Settings: sleep_tool) to wake it by itself")
+        self._wake.set_sensitive(bool(tool))
+        for label, icon, tip, fn in (
+                ("Sleep now", "weather-clear-night-symbolic", "Sleep in a few seconds. It says so and waits if a "
+                 "session is still working.", lambda: self._sleep("now")),
+                ("When my sessions finish", "alarm-symbolic", "Sleep once every Claude session has been quiet for "
+                 "10 minutes (with a warning first).", lambda: self._sleep("done")),
+                ("Screens off", "display-symbolic", "Screens dark, everything keeps running; move the mouse "
+                 "to wake them.", lambda: self._sleep("screens")),
+                ("Cancel", "process-stop-symbolic", "Cancel a sleep that is waiting for your sessions.",
+                 lambda: self._sleep("cancel"))):
+            sbox.pack_start(self._btn(label, icon, tip, fn))
+        sbox.pack_start(self._wake)
+        card.attach(sbox, 1, row, 1, 1)
+        row += 1
+        self._sleep_note = Gtk.Label(xalign=0)
+        self._sleep_note.set_line_wrap(True)
+        self._sleep_note.get_style_context().add_class("sb-dim")
+        card.attach(self._sleep_note, 1, row, 1, 1)
+        return card
+
+    def _fill_controls(self, m):
+        """Show the current power mode and fan mode on the buttons (without acting on them)."""
+        ctl = getattr(self, "_ctl", None)
+        if not ctl:
+            return
+        self._ctl_quiet = True
+        try:
+            for k, b in ctl.items():
+                kind, val = k.split(":", 1)
+                on = (m.get("mode") == val) if kind == "mode" else ((m.get("hw") or {}).get("fan_mode") == val)
+                if b.get_active() != on:
+                    b.set_active(on)
+        finally:
+            self._ctl_quiet = False
+        if time.time() - getattr(self, "_sleep_checked", 0) > 30:
+            self._sleep_checked = time.time()
+            self._sleep_refresh()
+
+    def _sleep_refresh(self):
+        from . import hardware
+
+        def work():
+            try:
+                st = hardware.sleep_status()
+            except Exception:
+                st = ""
+            if not st and getattr(self, "_watch_done", None):
+                st = "sleep when every session has been quiet for 10 minutes (watched by this window)"
+            GLib.idle_add(lambda: (getattr(self, "_sleep_note", None) and self._sleep_note.set_text(
+                ("⏳ Waiting to sleep: " + st) if st else ""), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ctl_act(self, label, fn):
+        """Run a control in the background, say how it went, then read the machine again."""
+        def work():
+            try:
+                ok, msg = fn()
+            except Exception as e:
+                ok, msg = False, str(e)
+            GLib.idle_add(lambda: (self.say(f"  {'✅' if ok or ok is None else '❌'} {label}: {msg or 'done'}"),
+                                   self._mach_redraw(), self._sleep_refresh(), False)[3])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_mode(self, b, mode):
+        from . import hardware
+        if getattr(self, "_ctl_quiet", False):
+            return
+        if not b.get_active():                        # a pressed mode stays pressed: pick another to change
+            self._ctl_quiet = True
+            b.set_active(True)
+            self._ctl_quiet = False
+            return
+        self._ctl_act("Power mode " + self.MODE_NAMES.get(mode, mode), lambda: hardware.set_power_mode(mode))
+
+    def _on_fans(self, b, mode):
+        from . import hardware
+        if getattr(self, "_ctl_quiet", False):
+            return
+        if not b.get_active():
+            self._ctl_quiet = True
+            b.set_active(True)
+            self._ctl_quiet = False
+            return
+        self._ctl_act("Fans " + mode, lambda: hardware.set_fans(mode))
+
+    def _wake_choice(self):
+        wid = self._wake.get_active_id() or ""
+        if wid == "none":
+            return ("none",)
+        if ":" in wid:
+            kind, val = wid.split(":", 1)
+            return (kind, val)
+        return None
+
+    def _sleep(self, what):
+        from . import hardware
+        wake = self._wake_choice() if hasattr(self, "_wake") else None
+        if what == "now":
+            if not self.confirm("Put the computer to sleep now?\n\nOpen sessions keep their place and carry on "
+                                "when it wakes; anything mid-reply may be interrupted.", "Sleep now"):
+                return
+            self._ctl_act("Sleep", lambda: hardware.sleep_now(wake))
+        elif what == "done":
+            ok_msg = hardware.sleep_when_done(wake)
+            if ok_msg[0] is None:                     # no sleep tool: this window watches
+                self._watch_done = time.time()
+                self._quiet_since = None
+                GLib.timeout_add_seconds(30, self._watch_sessions)
+                self.say("  ⏳ Sleep when every session has been quiet for 10 minutes: watching")
+                self._sleep_refresh()
+            else:
+                self.say(f"  {'⏳' if ok_msg[0] else '❌'} Sleep when sessions finish: {ok_msg[1]}")
+                self._sleep_refresh()
+        elif what == "screens":
+            self._ctl_act("Screens off", hardware.screens_off)
+        elif what == "cancel":
+            if getattr(self, "_watch_done", None):
+                self._watch_done = None
+                self.say("  ✅ Sleep when sessions finish: cancelled")
+            self._ctl_act("Cancel sleep", hardware.sleep_cancel)
+
+    def _watch_sessions(self):
+        """Without a sleep tool: sleep once no session has been working for 10 minutes."""
+        from . import hardware
+        if not getattr(self, "_watch_done", None):
+            return False
+        busy = any(v.get("status") in WORKING for v in live_sessions().values())
+        if busy:
+            self._quiet_since = None
+        elif self._quiet_since is None:
+            self._quiet_since = time.time()
+        elif time.time() - self._quiet_since >= 600:
+            self._watch_done = None
+            self.say("  💤 Every session has been quiet for 10 minutes: sleeping")
+            try:
+                subprocess.run(["notify-send", "-i", ICON, "Musterpoint",
+                                "Every session has finished: the computer is going to sleep."], timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self._ctl_act("Sleep", lambda: hardware.sleep_now())
+            return False
+        return True
 
     WHO = {"session": "started by session", "job": "background job", "service": "your service",
            "app": "your program", "self": "Musterpoint", "system": "desktop"}

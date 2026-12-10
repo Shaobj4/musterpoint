@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0: the Machine page, at a glance and in control
+
+- **Round gauges** for the processor (load, temperature, speed, power), graphics (load, temperature,
+  power), memory (with swap), graphics memory and the fans (speed against their real top speed, Auto
+  or Max), each with a line of the last 10 minutes underneath and green, amber or red by level. A line
+  of facts below: drive temperatures, mains or battery, the processor's top speed.
+- **Controls**: the power mode (Power saver, Balanced, Performance) in one click; fans Auto or Max,
+  through the fan command you name in the settings (`fan_command`, with `{mode}`); and sleep: **Sleep
+  now**, **When my sessions finish** (once every session has been quiet for 10 minutes), **Screens off**
+  and **Cancel**, with a wake choice when a sleep tool is set up (`sleep_tool`); otherwise the system's
+  own suspend, and this window watches your sessions itself.
+
 ## 0.13.0: answer Claude's permission questions
 
 - **Allow or deny a permission question from Musterpoint.** When a session asks "Do you want to proceed?",

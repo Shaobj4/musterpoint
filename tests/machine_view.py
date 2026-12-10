@@ -139,7 +139,7 @@ try:
                     walk(k)
         walk(w.machine_box)
         joined = " ".join(texts)
-        assert ss[0]["title"] in joined and "Game mode" in joined and "PROCESSOR" in joined, joined[:500]
+        assert ss[0]["title"] in joined and "Game mode" in joined and "cpu" in w._gauges, joined[:500]
         w.machine_game(True, wait=True)
         pump(0.5)
         assert state(child) == "T", "Game mode paused the busy job"

@@ -79,8 +79,9 @@ The tools Musterpoint can't type into yet are read from their own files, so noth
   done, what is left, what is waiting on you. **Today**: a short daily digest.
 - **Plans, limits and billing**: each tool's weekly and 5-hour use, reset times, credits, OpenCode use
   per model, and a countdown to each billing day, read from the tools' own files.
-- **Machine**: what is using your processor, graphics card and memory, grouped by the session that
-  started it, with Pause, Resume and a **Game mode** that frees the computer for a game.
+- **Machine**: round gauges for the processor, graphics, memory and fans with a 10-minute line each;
+  the power mode, fans and sleep (now, or when your sessions finish) in one click; and what is using
+  the computer, grouped by the session that started it, with Pause, Resume and a **Game mode**.
 - **Usage**: tokens per day and per session, counted from your own files. **Context meter**: how full
   a Claude session is.
 
