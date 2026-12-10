@@ -61,7 +61,8 @@ def claude(sessions):
         tier = str(facts.get("organizationRateLimitTier") or facts.get("organizationType") or "")
         out["plan"] = tier.replace("default_", "").replace("claude_", "").replace("_", " ").strip().title()
         if "hasExtraUsageEnabled" in facts:
-            out["credits"] = "usage credits on" if facts["hasExtraUsageEnabled"] else "usage credits off"
+            out["credits"] = ("extra usage (pay as you go) is on" if facts["hasExtraUsageEnabled"]
+                              else "extra usage (pay as you go) is off")
     except (OSError, ValueError, AttributeError):
         pass
     live = _read_json(CLAUDE_LIVE)
@@ -128,16 +129,21 @@ def _iso(ts):
 def codex():
     out = {"tool": "codex", "name": "Codex", "windows": [], "hits": [], "plan": "", "credits": None,
            "notes": [], "source": "~/.codex/sessions"}
+    def mtime(f):
+        try:
+            return os.path.getmtime(f)
+        except OSError:
+            return 0
     files = sorted(glob.glob(os.path.join(os.environ.get("CODEX_HOME", os.path.join(HOME, ".codex")),
-                                          "sessions", "*", "*", "*", "rollout-*.jsonl")),
-                   key=lambda f: os.path.getmtime(f), reverse=True)[:15]
+                                          "sessions", "*", "*", "*", "rollout-*.jsonl")), key=mtime, reverse=True)[:15]
     newest = {}
     for f in files:
-        key = ("codex", f, os.path.getmtime(f))
+        key = ("codex", f, mtime(f))
         if key not in _cache:
             got = {}
             try:
                 with open(f, "rb") as fh:
+                    fh.seek(max(0, os.path.getsize(f) - 4 * 2**20))
                     for raw in fh:
                         if b'"rate_limits"' not in raw:
                             continue
@@ -145,8 +151,8 @@ def codex():
                             e = json.loads(raw)
                         except ValueError:
                             continue
-                        r = (e.get("payload") or {}).get("rate_limits") or {}
-                        if isinstance(r, dict):
+                        r = ((e.get("payload") or {}) if isinstance(e, dict) else {}).get("rate_limits") or {}
+                        if isinstance(r, dict) and isinstance(e.get("payload"), dict):
                             got[r.get("limit_id") or "codex"] = (_iso(e.get("timestamp", "")) or 0, r)
             except OSError:
                 pass
@@ -176,7 +182,8 @@ def codex():
 # ---- OpenCode ------------------------------------------------------------------------------
 
 OPENCODE = os.path.join(HOME, ".opencode", "bin", "opencode")
-OC_DB = os.path.join(HOME, ".local", "share", "opencode", "opencode.db")
+OC_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"),
+                     "opencode", "opencode.db")
 
 
 def _oc_server_running():
@@ -194,7 +201,7 @@ def opencode(ask=False):
     if not (os.path.exists(OPENCODE) or os.path.exists(OC_DB)):
         return None
     out = {"tool": "opencode", "name": "OpenCode", "windows": [], "hits": [], "plan": "", "credits": None,
-           "models": [], "billing": None, "source": "OpenCode's database"}
+           "models": [], "billing": None, "notes": [], "source": "OpenCode's database"}
     got = _cache.get("oc-limits")
     if (ask or _oc_server_running()) and os.path.exists(OPENCODE) and (
             ask or not got or time.time() - got[0] > 600):
@@ -202,7 +209,8 @@ def opencode(ask=False):
             r = subprocess.run([OPENCODE, "api", "GET", "/api/experimental/usage/limits"], capture_output=True,
                                text=True, timeout=30, cwd=HOME)
             d = json.loads(r.stdout).get("data") or {}
-            _cache["oc-limits"] = got = (time.time(), d)
+            if isinstance(d, dict):
+                _cache["oc-limits"] = got = (time.time(), d)
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
             pass
     if got:
@@ -210,26 +218,38 @@ def opencode(ask=False):
         go = d.get("go") or {}
         for key, name in (("rolling", "5-hour"), ("weekly", "Weekly"), ("monthly", "Monthly")):
             w = go.get(key) or {}
-            if w.get("percent") is not None:
-                out["windows"].append({"name": name, "percent": float(w["percent"]),
-                                       "resets": _ts(w.get("resetsAt")), "as_of": at, "limited": w.get("limited")})
+            if not isinstance(w, dict) or not isinstance(w.get("percent"), (int, float)):
+                continue
+            resets = _ts(w.get("resetsAt"))
+            if resets and resets < time.time():
+                out["notes"].append(f"{name}: reset since this reading (press Refresh for a new one)")
+                continue
+            out["windows"].append({"name": name, "percent": float(w["percent"]), "resets": resets, "as_of": at,
+                                   "limited": w.get("limited")})
         if go:
             out["plan"] = "Go"
             m = _ts((go.get("monthly") or {}).get("resetsAt"))
-            out["billing"] = m
+            out["billing"] = m if m and m > time.time() else None
         url = (d.get("workspace") or {}).get("usageURL")
         out["link"] = url if isinstance(url, str) and url.startswith("https://opencode.ai/") else ""
-        out["source"] = "OpenCode's own server (its sign-in), OpenCode's database"
-    out["models"] = _oc_models()
+        out["source"] = "OpenCode's own local service (with its own sign-in), OpenCode's database"
+    out["models"] = _oc_models(fresh=ask)
     return out
 
 
-def _oc_models(days=7):
-    """[(model, tokens, list-price cost $, replies)] for the last days, from OpenCode's database."""
+def _oc_models(days=7, fresh=False):
+    """[(model, tokens, recorded cost $, replies, cached tokens)] for the last days, from OpenCode's database."""
     if not os.path.exists(OC_DB):
         return []
-    key = ("oc-models", os.path.getmtime(OC_DB) // 60)
-    if key in _cache:
+    sig = []
+    for f in (OC_DB, OC_DB + "-wal"):              # new replies often land in the -wal file first
+        try:
+            st = os.stat(f)
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    key = ("oc-models", tuple(sig))
+    if key in _cache and not fresh:
         return _cache[key]
     agg = {}
     try:
@@ -239,17 +259,21 @@ def _oc_models(days=7):
                                  (since,)):
             try:
                 d = json.loads(data)
-            except ValueError:
+            except (ValueError, TypeError):
                 continue
-            m = d.get("model") or {}
+            m = d.get("model") if isinstance(d, dict) else None
             if not isinstance(m, dict):
                 continue
             k = f"{m.get('providerID')}/{m.get('id')}"
-            t = d.get("tokens") or {}
-            a = agg.setdefault(k, [0, 0.0, 0])
-            a[0] += (t.get("input") or 0) + (t.get("output") or 0)
-            a[1] += d.get("cost") or 0
+            t = d.get("tokens") if isinstance(d.get("tokens"), dict) else {}
+            num = lambda x: x if isinstance(x, (int, float)) else 0
+            cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
+            cached = num(cache.get("read")) + num(cache.get("write"))
+            a = agg.setdefault(k, [0, 0.0, 0, 0])
+            a[0] += num(t.get("input")) + num(t.get("output")) + num(t.get("reasoning")) + cached
+            a[1] += num(d.get("cost"))
             a[2] += 1
+            a[3] += cached
         c.close()
     except sqlite3.Error:
         return []
@@ -272,7 +296,7 @@ def next_billing(day, now=None):
     for _ in range(2):
         last = calendar.monthrange(y, m)[1]
         cand = dt.date(y, m, min(day, last))
-        if cand > today:
+        if cand >= today:
             return cand
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
     return dt.date(y, m, min(day, calendar.monthrange(y, m)[1]))
@@ -306,8 +330,14 @@ def _read_json(path):
 
 def all_tools(sessions, ask_opencode=False):
     """One card's worth of facts per tool that is installed here."""
-    out = [claude(sessions)]
-    for t in (codex(), opencode(ask_opencode)):
+    out = []
+    for name, read in (("Claude Code", lambda: claude(sessions)), ("Codex", codex),
+                       ("OpenCode", lambda: opencode(ask_opencode))):
+        try:
+            t = read()
+        except Exception as e:                        # an odd file: say so on that card only
+            t = {"tool": name.split()[0].lower(), "name": name, "windows": [], "hits": [], "plan": "",
+                 "credits": None, "notes": [f"couldn't be read just now ({e})"], "source": "—"}
         if t:
             out.append(t)
     for t in out:

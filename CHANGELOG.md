@@ -11,6 +11,10 @@
   its monthly reset. A link opens each plan's billing page.
 - Ready for live Claude numbers: if Musterpoint's status line script writes them, the weekly and 5-hour
   use show too.
+- Reviewed by Kimi (through OpenCode); all 12 findings fixed: every token counts (cached and reasoning too);
+  "recorded cost", not "list price"; readings that have reset since are said, not shown; new OpenCode
+  replies are seen at once; one Refresh at a time; one odd file never blanks the other cards; Claude's
+  setting is "extra usage", not credits; a billing day that can't be saved is said; "Renews today".
 
 ## 0.11.2
 

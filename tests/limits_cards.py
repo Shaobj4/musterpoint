@@ -54,11 +54,27 @@ db.commit()
 db.close()
 oc = limits.opencode()
 assert oc["models"][0][0] == "opencode-go/kimi-k3.1-pro" and oc["models"][0][3] == 2 and abs(oc["models"][0][2] - 0.75) < 1e-9, oc["models"]
+# every token counts (cached and reasoning too); an odd row is skipped, not fatal
+db = sqlite3.connect(limits.OC_DB)
+db.execute("insert into session_message values ('x','s','assistant',9,?,?,'null')", (int(now * 1000), int(now * 1000)))
+db.execute("insert into session_message values ('y','s','assistant',10,?,?,?)", (int(now * 1000), int(now * 1000),
+           json.dumps({"model": {"providerID": "opencode-go", "id": "glm"}, "cost": 0, "tokens": {"input": 100, "output": 50,
+                       "reasoning": 40, "cache": {"read": 10000, "write": 0}}})))
+db.commit()
+db.close()
+glm = next(m for m in limits.opencode()["models"] if m[0].endswith("glm"))
+assert glm[1] == 10190 and glm[4] == 10000, glm
 # billing days: a countdown to the next one, short months handled
 assert limits.next_billing(31, time.mktime(dt.date(2027, 2, 10).timetuple())) == dt.date(2027, 2, 28)
-assert limits.next_billing(12, time.mktime(dt.date(2026, 12, 12).timetuple())) == dt.date(2027, 1, 12)
+assert limits.next_billing(12, time.mktime(dt.date(2026, 12, 12).timetuple())) == dt.date(2026, 12, 12), "the day itself"
+assert limits.next_billing(12, time.mktime(dt.date(2026, 12, 13).timetuple())) == dt.date(2027, 1, 12)
 assert limits.set_billing_day("claude", 12) == "" and limits.billing_day("claude") == 12
 assert json.load(open(config.CONFIG_FILE))["billing_days"]["claude"] == 12
+real_codex = limits.codex
+limits.codex = lambda: 1 / 0                          # one tool's trouble stays on its own card
+tools = limits.all_tools(ss)
+assert [x["name"] for x in tools] == ["Claude Code", "Codex", "OpenCode"] and "couldn't be read" in tools[1]["notes"][0]
+limits.codex = real_codex
 tools = limits.all_tools(ss)
 assert tools[0]["billing_from"] == "you" and tools[0]["billing"] > now
 limits.set_billing_day("claude", None)

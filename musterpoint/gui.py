@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import time
+from datetime import date as dt_date
 
 from .core import *          # noqa: F401,F403
 from .core import (_input_box_empty, _screen, _wait, _lines, _prompt_text)  # noqa: F401
@@ -1290,8 +1291,9 @@ class Sessions(Gtk.Window):
     def render_limits(self, ask=False):
         from . import limits
         box = getattr(self, "_limits_box", None)
-        if box is None:
-            return
+        if box is None or getattr(self, "_limits_busy", False):
+            return                                    # one reading at a time
+        self._limits_busy = True
         for c in box.get_children():
             box.remove(c)
         l = Gtk.Label(xalign=0, margin_start=16, label="Reading your plans' limits…")
@@ -1309,6 +1311,7 @@ class Sessions(Gtk.Window):
 
     def _fill_limits(self, tools):
         from . import limits
+        self._limits_busy = False
         box = self._limits_box
         for c in box.get_children():
             box.remove(c)
@@ -1319,11 +1322,12 @@ class Sessions(Gtk.Window):
             return
         head = Gtk.Box(spacing=8, margin_start=16, margin_end=16)
         h = Gtk.Label(xalign=0)
-        h.set_markup("<b>Plans, limits and billing</b> <small><span alpha='60%'>read from each tool's own files on "
-                     "this computer; no password is used</span></small>")
+        h.set_markup("<b>Plans, limits and billing</b> <small><span alpha='60%'>from each tool's own files, and "
+                     "OpenCode's own local service (with its sign-in); Musterpoint never reads a password</span></small>")
         head.pack_start(h, True, True, 0)
-        r = self._btn("Refresh", "view-refresh-symbolic", "Read every tool's limits again (OpenCode is asked "
-                      "through its own local server).", lambda: self.render_limits(ask=True))
+        r = self._btn("Refresh", "view-refresh-symbolic", "Read every tool's limits again. OpenCode is asked "
+                      "through its own local service, which this starts if it isn't running.",
+                      lambda: self.render_limits(ask=True))
         head.pack_end(r, False, False, 0)
         box.pack_start(head, False, False, 0)
         for t in tools:
@@ -1349,9 +1353,10 @@ class Sessions(Gtk.Window):
         top.pack_start(title, True, True, 0)
         bill = Gtk.Label(xalign=1)
         if t.get("billing"):
-            days = max(0, int((t["billing"] - time.time() + 86399) // 86400))
-            bill.set_markup(f"<small>Renews in <b>{days} day{'s' if days != 1 else ''}</b> "
-                            f"({time.strftime('%a %d %b', time.localtime(t['billing']))})"
+            days = (dt_date.fromtimestamp(t["billing"]) - dt_date.today()).days
+            bill.set_markup(("<small><b>Renews today</b> " if days <= 0 else
+                             f"<small>Renews in <b>{days} day{'s' if days != 1 else ''}</b> ")
+                            + f"({time.strftime('%a %d %b', time.localtime(t['billing']))})"
                             + ("" if t.get("billing_from") == "you" else " · from OpenCode") + "</small>")
         else:
             bill.set_markup("<small><span alpha='60%'>Billing day not set</span></small>")
@@ -1391,11 +1396,12 @@ class Sessions(Gtk.Window):
             lines.append(t["credits"].capitalize())
         for m in t.get("models", [])[:6]:
             name = m[0].split("/", 1)[-1]
-            tok = f"{m[1] / 1e6:.1f} M" if m[1] >= 1e6 else f"{m[1] / 1e3:.1f} k"
-            lines.append(f"{name}: {tok} tokens, {m[3]} repl{'ies' if m[3] != 1 else 'y'}"
-                         + (f", ${m[2]:.2f} at list price" if m[2] else ", free") + " (last 7 days)")
+            big = lambda n: f"{n / 1e6:.1f} M" if n >= 1e6 else f"{n / 1e3:.1f} k"
+            lines.append(f"{name}: {big(m[1])} tokens" + (f" ({big(m[4])} of them cached)" if len(m) > 4 and m[4] else "")
+                         + f", {m[3]} repl{'ies' if m[3] != 1 else 'y'}"
+                         + (f", ${m[2]:.2f} recorded cost" if m[2] else ", no cost recorded") + " (last 7 days)")
         if t.get("models") and t.get("plan") == "Go":
-            lines.append("On Go you pay the plan price; list prices show what the use would cost without it.")
+            lines.append("On Go you pay the plan price; the recorded cost is what OpenCode noted for each reply.")
         for x in lines:
             l = Gtk.Label(xalign=0, label="• " + x)
             l.set_line_wrap(True)
@@ -1426,11 +1432,13 @@ class Sessions(Gtk.Window):
         day = int(spin.get_value())
         d.destroy()
         if r == Gtk.ResponseType.OK:
-            limits.set_billing_day(tool, day)
+            problem = limits.set_billing_day(tool, day)
         elif r == 2:
-            limits.set_billing_day(tool, None)
+            problem = limits.set_billing_day(tool, None)
         else:
             return
+        if problem:
+            self.say(f"  ❌ the billing day wasn't saved: {problem}")
         self.render_limits()
 
     def open_url(self, url):
