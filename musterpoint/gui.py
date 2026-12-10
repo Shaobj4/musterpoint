@@ -972,7 +972,9 @@ class Sessions(Gtk.Window):
         """A fresh reading (the sampler compares it with the last one for the busy numbers)."""
         from . import machine
         if not hasattr(self, "_sampler"):
-            self._sampler = machine.Sampler()       # the first reading has no busy numbers yet
+            self._sampler = machine.Sampler()       # busy numbers need two readings to compare
+            machine.sample(self._sampler, dict(self.live), list(self.sessions))
+            time.sleep(0.25)
         self._mach = machine.sample(self._sampler, dict(self.live), list(self.sessions))
         return self._mach
 

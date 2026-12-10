@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- The Machine page shows how busy each program is from the moment it opens (the first reading used to show
+  0% until the next refresh; found by the tests on GitHub).
+
 ## 0.11.0: the Machine page
 
 - **See what is using your computer, and which session started it.** A slim line in the top bar shows the
