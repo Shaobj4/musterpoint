@@ -5,12 +5,12 @@
 - **Allow or deny a permission question from Musterpoint.** When a session asks "Do you want to proceed?",
   the chat view and Needs you show the whole step (from Claude itself: with Settings > Answer permission
   questions here, Claude hands each step it asks about to a small Musterpoint hook, which decides nothing),
-  with **Allow once**, **Deny** and **Terminal**. Allow is offered only for a shell command, only when
-  exactly one step was handed over for this very question, the command on the screen is word for word that
-  step, Claude's question is at the bottom of the screen, its first choice is a plain "Yes", and the
+  with **Allow once**, **Deny** and **Terminal**. Allow is offered only for a one-line shell command, only when
+  exactly one step was handed over for this very question, the command on the screen is character for character
+  that step, Claude's question is at the bottom of the screen, its first choice is a plain "Yes", and the
   conversation is open in one place only; Musterpoint looks once more just before pressing "1". Edits and
   other steps show every detail and can be denied here or answered in their window. Deny presses Esc.
-  An answered step is forgotten; switching the hook off forgets them all. Two security reviews (Kimi)
+  An answered step is forgotten; switching the hook off forgets them all. Three security reviews (Kimi)
   before release; every finding fixed or the case refused.
 - **Live Claude limits** (Settings): adds a small status line to Claude Code that hands Musterpoint your
   weekly and 5-hour use after every reply and shows them at the bottom of each session. Claude's settings

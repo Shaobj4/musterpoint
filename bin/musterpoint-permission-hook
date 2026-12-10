@@ -16,35 +16,46 @@ import sys
 import tempfile
 import time
 
-DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "musterpoint", "permissions")
+STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "musterpoint")
+DIR = os.path.join(STATE, "permissions")
+ON = os.path.join(STATE, "permissions.on")       # Musterpoint's switch: off means note nothing
+LOCK = os.path.join(STATE, "permissions.lock")
 
 
 def main():
+    if not os.path.exists(ON):
+        return
     raw = sys.stdin.read(2_000_001)
-    if len(raw) > 2_000_000:
-        return                                        # too big to show: Claude asks as usual
-    try:
-        d = json.loads(raw)
-    except ValueError:
-        return
-    if not isinstance(d, dict):
-        return
-    sid = str(d.get("session_id") or "")
-    if not re.fullmatch(r"[0-9a-f-]{36}", sid) or not isinstance(d.get("tool_input"), dict):
+    d = None
+    if len(raw) <= 2_000_000:
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            d = None
+    if isinstance(d, dict) and isinstance(d.get("tool_input"), dict):
+        sid = str(d.get("session_id") or "")
+        rec = {"at": time.time(), "tool_name": str(d.get("tool_name") or ""), "tool_input": d["tool_input"],
+               "cwd": str(d.get("cwd") or "")}
+    else:                                             # too big or odd: note that a question came, unusable
+        m = re.search(r'"session_id"\s*:\s*"([0-9a-f-]{36})"', raw[:20000])
+        sid = m[1] if m else ""
+        rec = {"at": time.time(), "tool_name": "(too big)", "tool_input": {}, "cwd": ""}
+    if not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return
     path = os.path.join(DIR, sid + ".json")
     try:
-        os.makedirs(DIR, mode=0o700, exist_ok=True)
-        with open(os.path.join(DIR, ".lock"), "w") as lk:
+        with open(LOCK, "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)            # two questions at once can't drop each other
+            if not os.path.exists(ON):
+                return                                # switched off meanwhile
+            os.makedirs(DIR, mode=0o700, exist_ok=True)
             try:
                 with open(path) as fh:
                     old = json.load(fh)
                 old = old if isinstance(old, list) else []
             except (OSError, ValueError):
                 old = []
-            new = old[-2:] + [{"at": time.time(), "tool_name": str(d.get("tool_name") or ""),
-                               "tool_input": d["tool_input"], "cwd": str(d.get("cwd") or "")}]
+            new = old[-2:] + [rec]
             fd, tmp = tempfile.mkstemp(prefix=".perm-", dir=DIR)
             with os.fdopen(fd, "w") as fh:
                 json.dump(new, fh)

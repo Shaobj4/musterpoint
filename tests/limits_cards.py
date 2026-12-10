@@ -110,8 +110,9 @@ d = json.load(open(limits.CLAUDE_SETTINGS))
 assert d["hooks"]["PostToolUse"] == before["hooks"]["PostToolUse"] and d["hooks"]["PermissionRequest"][0] == \
     before["hooks"]["PermissionRequest"][0] and len(d["hooks"]["PermissionRequest"]) == 2
 assert limits.set_permission_hook(True) == "" and len(json.load(open(limits.CLAUDE_SETTINGS))["hooks"]["PermissionRequest"]) == 2
+assert os.path.exists(os.path.join(core.STATE, "permissions.on")), "on: the hook may note questions"
 assert limits.set_permission_hook(False) == "" and json.load(open(limits.CLAUDE_SETTINGS)) == before, "back exactly"
-assert not limits.permission_hook_state()
+assert not limits.permission_hook_state() and not os.path.exists(os.path.join(core.STATE, "permissions.on"))
 
 # the Usage page shows a card per tool
 import musterpoint.gui as g

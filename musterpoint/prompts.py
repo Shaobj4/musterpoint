@@ -30,10 +30,6 @@ DASH = re.compile(r"^\s*[╌┄-]{8,}\s*$")
 SHOW = 20000                       # letters of a step's input shown; a longer one can't be allowed here
 
 
-def _squash(t):
-    return " ".join((t or "").split())
-
-
 def parse(screen):
     """The permission question on a Claude screen, or None:
     {"kind", "title", "detail", "question", "choices": [(n, text)], "at_bottom", "sig"}."""
@@ -95,17 +91,25 @@ def fresh(sid, since):
     """The one step handed over for this waiting moment (Claude calls the hook just before it marks
     itself waiting), or None when there is none or more than one."""
     near = [r for r in pending(sid) if since - 15 <= r["at"] <= since + 3]
-    return near[0] if len(near) == 1 else None
+    if len(near) != 1 or near[0]["name"] == "(too big)":
+        return None                                   # none, several, or one too big to show
+    return near[0]
+
+
+LOCK = os.path.join(core.STATE, "permissions.lock")   # shared with the hook, outside its folder
 
 
 def forget(sid, step_id):
     """Drop a step once it has been answered, so it can never stand in for a later one."""
+    import fcntl
     path = os.path.join(PERMS, sid + ".json")
     try:
-        with open(path) as fh:
-            recs = json.load(fh)
-        keep = [r for r in recs if not (isinstance(r, dict) and f"{r.get('at', 0):.6f}" == step_id)]
-        core.atomic_write(path, json.dumps(keep))
+        with open(LOCK, "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            with open(path) as fh:
+                recs = json.load(fh)
+            keep = [r for r in recs if not (isinstance(r, dict) and f"{r.get('at', 0):.6f}" == step_id)]
+            core.atomic_write(path, json.dumps(keep))
     except (OSError, ValueError, TypeError):
         pass
 
@@ -115,10 +119,10 @@ def _matches(p, step):
     can be checked that exactly; other steps can be denied here, and answered in their window.)"""
     if step["name"] != "Bash" or p["kind"] != "Bash command":
         return False
-    cmd = str(step["input"].get("command", ""))
-    if re.search(r"[ \t]{2,}|\t", cmd):
-        return False                                  # spacing the screen can't show faithfully
-    return bool(p["detail"]) and p["detail"].split() == cmd.split()
+    cmd = step["input"].get("command")
+    if not isinstance(cmd, str) or not cmd or cmd != cmd.strip() or re.search(r"\s{2,}|[^\S ]|\\$", cmd):
+        return False                     # one line, single spaces only: exactly what the screen can show
+    return p["detail"] == cmd                         # character for character, on one line
 
 
 def shown(step):
@@ -185,7 +189,7 @@ def read(sid, lv, path, wait=0.0):
     why = ""
     if not p["at_bottom"]:
         why = "the question isn't at the bottom of its screen as Claude shows it"
-    elif not step and not os.path.isdir(PERMS):
+    elif not step and not os.path.exists(os.path.join(core.STATE, "permissions.on")):
         why = "switch on Settings > Answer permission questions here first"
     elif not step:
         why = "Claude didn't hand over exactly one step for this question"
@@ -193,7 +197,7 @@ def read(sid, lv, path, wait=0.0):
         why = "only shell commands can be checked exactly enough to allow here"
     elif not matched:
         why = "the command on its screen isn't word for word the one Claude handed over"
-    elif _squash(p["choices"][0][1]).lower() != "yes":
+    elif p["choices"][0][1] != "Yes":
         why = f"its first choice is “{p['choices'][0][1]}”, not a plain Yes"
     elif len(shown(step)) > SHOW:
         why = "the step is too long to show here in full"
@@ -215,12 +219,12 @@ def answer(sid, lv, path, allow, seen):
             return False, "it is asking something different now: look again before answering"
         if allow and not r["can_allow"]:
             return False, r["why_not"] + ", so answer it in its window"
+        last = read(sid, lv, path)                      # every check once more, straight before the key
+        if not last or last["seen"] != seen or last["text"] != r["text"] or (allow and not last["can_allow"]):
+            return False, "it is asking something different now: look again before answering"
         pane, why = _ready(sid, lv)
         if not pane:
             return False, why
-        last = parse(core._screen(pane))                # one last look, straight before the key
-        if not last or last["sig"] != seen.split(":", 1)[1] or (allow and not last["at_bottom"]):
-            return False, "it is asking something different now: look again before answering"
         key = "1" if allow else "Escape"
         if subprocess.run(["tmux", "send-keys", "-t", pane, key], timeout=5).returncode:
             return False, "the key couldn't be pressed"

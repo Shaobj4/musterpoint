@@ -66,11 +66,15 @@ def forget_all():
 state = {}
 core.live_sessions = lambda: {k: dict(v) for k, v in state.items()}
 record("touch /tmp/demo/made-this")
+assert not prompts.pending(SID), "switched off: the hook notes nothing"
+core._private_dir(core.STATE)
+open(os.path.join(core.STATE, "permissions.on"), "w").close()      # (Settings > Answer permission questions)
+record("touch /tmp/demo/made-this")
 assert [x["input"]["command"] for x in prompts.pending(SID)][-1] == "touch /tmp/demo/made-this"
 assert oct(os.stat(prompts.PERMS).st_mode & 0o777) == "0o700"
 big = "x" * 2_100_000
-record(big)                                           # too big: not noted, Claude asks as usual
-assert all(len(x["input"].get("command", "")) < 2_000_000 for x in prompts.pending(SID))
+record(big)                                           # too big: noted only as "a question came, unusable"
+assert prompts.pending(SID)[-1]["name"] == "(too big)" and prompts.pending(SID)[-1]["input"] == {}
 
 rec = os.path.join(H, "got.txt")
 fake = os.path.join(H, "fakeclaude.py")
@@ -153,6 +157,19 @@ assert r and not r["can_allow"] and "not a plain Yes" in r["why_not"], r
 
 # spacing the screen can't show faithfully: no Allow
 lv = ask("echo 'a  b'", SCREEN.replace("touch /tmp/demo/made-this", "echo 'a  b'"))
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"], r
+
+# a too-big question leaves a mark, so an older record can't stand in for it
+forget_all()
+record("touch /tmp/demo/made-this")
+record("y" * 2_100_000)
+lv = start()
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "exactly one step" in r["why_not"], r
+
+# several lines (or a line ending in a backslash): answered in its window
+lv = ask("echo safe\nrm -rf /tmp/demo/victim", SCREEN.replace("touch /tmp/demo/made-this", "echo safe rm -rf /tmp/demo/victim"))
 r = prompts.read(SID, lv, conv)
 assert r and not r["can_allow"], r
 

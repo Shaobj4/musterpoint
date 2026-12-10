@@ -441,9 +441,19 @@ def set_permission_hook(on):
             hooks.pop("PermissionRequest", None)
         return ""
     problem = edit_claude_settings(change)
-    if not problem and not on:                        # off: what it noted goes too
+    if not problem:
+        import fcntl
         import shutil
-        shutil.rmtree(os.path.join(core.STATE, "permissions"), ignore_errors=True)
+        core._private_dir(core.STATE)
+        with open(os.path.join(core.STATE, "permissions.lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)            # the hook can't write while this changes
+            mark = os.path.join(core.STATE, "permissions.on")
+            if on:
+                open(mark, "w").close()
+            else:                                     # off: nothing more is noted, and what was noted goes
+                if os.path.exists(mark):
+                    os.remove(mark)
+                shutil.rmtree(os.path.join(core.STATE, "permissions"), ignore_errors=True)
     return problem
 
 
