@@ -219,12 +219,12 @@ def answer(sid, lv, path, allow, seen):
             return False, "it is asking something different now: look again before answering"
         if allow and not r["can_allow"]:
             return False, r["why_not"] + ", so answer it in its window"
-        last = read(sid, lv, path)                      # every check once more, straight before the key
-        if not last or last["seen"] != seen or last["text"] != r["text"] or (allow and not last["can_allow"]):
-            return False, "it is asking something different now: look again before answering"
         pane, why = _ready(sid, lv)
         if not pane:
             return False, why
+        last = read(sid, lv, path)                      # every check once more: the last thing before the key
+        if not last or last["seen"] != seen or last["text"] != r["text"] or (allow and not last["can_allow"]):
+            return False, "it is asking something different now: look again before answering"
         key = "1" if allow else "Escape"
         if subprocess.run(["tmux", "send-keys", "-t", pane, key], timeout=5).returncode:
             return False, "the key couldn't be pressed"
