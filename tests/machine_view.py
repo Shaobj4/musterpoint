@@ -42,6 +42,14 @@ g.live_sessions = lambda *a, **k: {k: dict(v) for k, v in live.items()}
 core.live_sessions = g.live_sessions
 
 
+# This test must never pause or resume anything but its own pretend programs: the real services on
+# the machine running it are left alone (10 Dec: it froze GitHub's own runner agent).
+ctl_calls = []
+machine._ctl = lambda *a: (ctl_calls.append(a), (True, ""))[1]
+real_targets = machine.game_mode_targets
+machine.game_mode_targets = lambda snap: [g for g in real_targets(snap) if g["key"] == "session:" + sid]
+
+
 def state(pid):
     return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
 
@@ -79,10 +87,10 @@ try:
     assert not ok and "undone" in msg and state(child) != "T", msg
     # a resume that fails keeps its note, so Resume can be pressed again
     real_save({"unit:x.service": {"how": "freeze", "unit": "x.service", "title": "x", "at": 0, "boot": machine._boot()}})
-    real_ctl = machine._ctl
+    safe_ctl = machine._ctl
     machine._ctl = lambda *a: (False, "bus not reachable")
     ok, why = machine.resume("unit:x.service")
-    machine._ctl = real_ctl
+    machine._ctl = safe_ctl
     assert not ok and "unit:x.service" in machine.paused() and "bus" in why
     real_save({})
     # a background job is matched to the session whose own commands started it, else by folder
@@ -143,6 +151,7 @@ try:
         w.ui["show_load"] = False
         w.update_load(wait=True)
         assert not w.load_btn.get_visible(), "the top bar's line can be switched off"
+        assert all(c[0] not in ("freeze", "thaw") or c[1] == "x.service" for c in ctl_calls), ctl_calls
         print("ALL PASSED")
         bye(0)
 
