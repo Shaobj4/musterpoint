@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Musterpoint's permission hook for Claude Code (PermissionRequest).
+
+Claude Code runs this just before it asks you "Do you want to proceed?", and hands it the step it
+wants to run: its tool and full input. This notes that step, for that session only, where Musterpoint
+reads it (~/.local/state/musterpoint/permissions/), so Musterpoint can show you the whole step and
+check that the question on the screen is really that one before it offers Allow. It decides nothing:
+it prints nothing, so Claude asks you exactly as before. Switch it on or off in Musterpoint:
+Settings > Answer permission questions here.
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+
+DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "musterpoint", "permissions")
+
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except ValueError:
+        return
+    if not isinstance(d, dict):
+        return
+    sid = str(d.get("session_id") or "")
+    if not re.fullmatch(r"[0-9a-f-]{36}", sid) or not isinstance(d.get("tool_input"), dict):
+        return
+    path = os.path.join(DIR, sid + ".json")
+    try:
+        os.makedirs(DIR, mode=0o700, exist_ok=True)
+        try:
+            with open(path) as fh:
+                old = json.load(fh)
+            old = old if isinstance(old, list) else []
+        except (OSError, ValueError):
+            old = []
+        new = old[-4:] + [{"at": time.time(), "tool_name": str(d.get("tool_name") or ""),
+                           "tool_input": d["tool_input"], "cwd": str(d.get("cwd") or "")}]
+        fd, tmp = tempfile.mkstemp(prefix=".perm-", dir=DIR)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(new, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    main()

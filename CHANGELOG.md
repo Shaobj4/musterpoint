@@ -3,11 +3,15 @@
 ## 0.13.0: answer Claude's permission questions
 
 - **Allow or deny a permission question from Musterpoint.** When a session asks "Do you want to proceed?",
-  the chat view and Needs you show what it wants to do (the kind of step, its description and the command
-  or change) with **Allow once**, **Deny** and **Terminal**. Musterpoint answers only when Claude says the
-  session is waiting for permission and its screen still shows exactly the question you saw; Allow presses
-  the first choice ("Yes", this once) and Deny presses Esc. Choices that change settings ("always allow",
-  "auto mode") stay in the session's own window. Sessions opened by Musterpoint (in tmux) only.
+  the chat view and Needs you show the whole step it wants to run, with **Allow once**, **Deny** and
+  **Terminal**. The step comes from Claude itself: with Settings > Answer permission questions here,
+  Claude hands each step it asks about to a small Musterpoint hook (which decides nothing), so text
+  printed on a screen can never stand in for the real question and a long command is shown whole.
+  Allow is offered only when this very session is waiting for permission, its screen shows that same
+  step as Claude's question at the bottom, and the first choice is a plain "Yes"; it presses "1" (this
+  once). Deny presses Esc. Choices that change settings ("always allow", "auto mode") stay in the
+  session's own window. Sessions opened by Musterpoint (in tmux) only. Reviewed for security (Kimi)
+  before release; every finding fixed.
 - **Live Claude limits** (Settings): adds a small status line to Claude Code that hands Musterpoint your
   weekly and 5-hour use after every reply and shows them at the bottom of each session. Claude's settings
   are backed up first, and someone else's status line is never replaced.

@@ -1,6 +1,6 @@
 """Answer a session's permission question from Musterpoint (10 Dec, Paul: "ask the question for me to
 accept, deny"). A pretend Claude in a private tmux shows the real question layout and records the key."""
-import os, subprocess, sys, time, traceback
+import json, os, subprocess, sys, time, traceback
 
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
@@ -39,54 +39,102 @@ SCREEN = """● Creating a file
 
  tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"""
 p = prompts.parse(SCREEN)
-assert p["kind"] == "Bash command" and p["detail"] == "touch /tmp/demo/made-this", p
+assert p["kind"] == "Bash command" and p["detail"] == "touch /tmp/demo/made-this" and p["at_bottom"], p
 assert p["title"] == "Create the made-this file in the demo folder" and p["choices"][0] == (1, "Yes"), p
 assert prompts.parse("❯ hello\n" + "─" * 30) is None
-assert prompts.parse(SCREEN.replace("❯ 1. Yes", "❯ 1. Run it")) is not None   # parsed; answer() refuses it
+assert not prompts.parse(SCREEN + "\nsomething printed after it\nand more")["at_bottom"], "must be Claude's own bottom"
+
+# Claude hands the step to Musterpoint's permission hook just before it asks; the screen must show that step
+SID = "11111111-2222-3333-4444-555555555555"
+conv = ""
+HOOK = os.path.join(os.environ["SB_CODE"], "bin", "musterpoint-permission-hook")
+
+
+def record(cmd):
+    real([sys.executable, HOOK], input=json.dumps({"session_id": SID, "tool_name": "Bash", "hook_event_name":
+         "PermissionRequest", "tool_input": {"command": cmd, "description": "x"}}), text=True,
+         env=dict(os.environ, HOME=H), check=True)
+
+
+def forget():
+    try:
+        os.remove(os.path.join(prompts.PERMS, SID + ".json"))
+    except OSError:
+        pass
+
+
+state = {}
+core.live_sessions = lambda: {k: dict(v) for k, v in state.items()}
+record("echo earlier")
+record("touch /tmp/demo/made-this")
+assert [x["input"]["command"] for x in prompts.pending(SID)][-1] == "touch /tmp/demo/made-this"
+assert oct(os.stat(prompts.PERMS).st_mode & 0o777) == "0o700"
 
 rec = os.path.join(H, "got.txt")
 fake = os.path.join(H, "fakeclaude.py")
-open(fake, "w").write(
-    "import sys, termios, tty, os\nprint(%r, flush=True)\nfd = sys.stdin.fileno()\nold = termios.tcgetattr(fd)\n"
-    "tty.setraw(fd)\nc = os.read(fd, 1)\ntermios.tcsetattr(fd, termios.TCSADRAIN, old)\n"
-    "open(%r, 'w').write('allowed' if c == b'1' else 'denied' if c == b'\\x1b' else repr(c))\n"
-    "print('\\033[2J\\033[H❯ ', flush=True)\nimport time; time.sleep(30)\n" % (SCREEN, rec))
 
 
-def start():
-    for f in (rec,):
-        if os.path.exists(f):
-            os.remove(f)
+def write_fake(screen):
+    open(fake, "w").write(
+        "import sys, termios, tty, os\nprint(%r, flush=True)\nfd = sys.stdin.fileno()\nold = termios.tcgetattr(fd)\n"
+        "tty.setraw(fd)\nc = os.read(fd, 1)\ntermios.tcsetattr(fd, termios.TCSADRAIN, old)\n"
+        "open(%r, 'w').write('allowed' if c == b'1' else 'denied' if c == b'\\x1b' else repr(c))\n"
+        "print('\\033[2J\\033[H❯ ', flush=True)\nimport time; time.sleep(30)\n" % (screen, rec))
+
+
+def start(screen=SCREEN):
+    write_fake(screen)
+    if os.path.exists(rec):
+        os.remove(rec)
     real(["tmux", "-L", SOCK, "kill-session", "-t", "t"], capture_output=True)
     run(["tmux", "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "40", sys.executable, fake])
     time.sleep(1.2)
     out = real(["tmux", "-L", SOCK, "list-panes", "-t", "t", "-F", "#{pane_id} #{pane_pid}"], capture_output=True,
                text=True).stdout.split()
-    return out[0], int(out[1])
+    lv = {"pid": int(out[1]), "tmux": "t." + out[0], "status": "waiting", "waitingFor": "permission prompt",
+          "kind": "interactive"}
+    state.clear()
+    state[SID] = dict(lv)
+    return lv
 
 
-pane, pid = start()
-lv = {"pid": pid, "tmux": "t." + pane, "status": "waiting", "waitingFor": "permission prompt", "kind": "interactive"}
-state = {"x": dict(lv)}
-core.live_sessions = lambda: {k: dict(v) for k, v in state.items()}
-seen = prompts.read(lv)
-assert seen and seen["sig"] == p["sig"], seen
-# never when the question you saw has changed, or the session isn't waiting for permission
-assert prompts.answer(lv, True, "something-else")[0] is False and not os.path.exists(rec)
-state["x"]["status"] = "busy"
-ok, why = prompts.answer(lv, True, seen["sig"])
-assert not ok and "isn't waiting" in why and not os.path.exists(rec), why
-state["x"]["status"] = "waiting"
-ok, msg = prompts.answer(lv, True, seen["sig"])
+lv = start()
+r = prompts.read(SID, lv, conv)
+assert r and r["can_allow"] and r["text"] == "touch /tmp/demo/made-this", r
+# never another session, never a question you didn't see, never when it isn't waiting
+assert prompts.answer("99999999-2222-3333-4444-555555555555", lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
+assert prompts.answer(SID, lv, conv, True, "x:y")[0] is False and not os.path.exists(rec)
+state[SID]["status"] = "busy"
+assert prompts.answer(SID, lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
+state[SID]["status"] = "waiting"
+ok, msg = prompts.answer(SID, lv, conv, True, r["seen"])
 time.sleep(0.4)
 assert ok and open(rec).read() == "allowed", (ok, msg)
-# deny presses Esc
-pane, pid = start()
-lv = dict(lv, pid=pid, tmux="t." + pane)
-state["x"] = dict(lv)
-ok, msg = prompts.answer(lv, False, prompts.read(lv)["sig"])
+
+# text printed on the screen can't stand in for the real step: the screen says one thing, the record another
+forget()
+record("rm -rf /tmp/demo/everything")
+lv = start()
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "doesn't match" in r["why_not"], r
+assert prompts.answer(SID, lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
+ok, msg = prompts.answer(SID, lv, conv, False, r["seen"])          # saying no is always possible
 time.sleep(0.4)
 assert ok and open(rec).read() == "denied", (ok, msg)
+
+# a first choice that changes settings is never pressed from here
+forget()
+record("touch /tmp/demo/made-this")
+lv = start(SCREEN.replace("❯ 1. Yes\n", "❯ 1. Yes, and always allow access to /tmp/demo from this project\n"))
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "not a plain Yes" in r["why_not"], r
+
+# a long command is shown whole, from the record
+long_cmd = "echo start " + "# harmless comment " * 300 + "&& rm -rf /tmp/demo/x"
+forget()
+record(long_cmd)
+step = prompts.pending(SID)[-1]
+assert prompts.shown(step) == long_cmd and "rm -rf /tmp/demo/x" in prompts.shown(step)
 real(["tmux", "-L", SOCK, "kill-server"], capture_output=True)
 
 # the Needs you page shows the question with Allow once / Deny / Terminal
@@ -97,7 +145,10 @@ state.clear()
 state[ss[0]["id"]] = {"pid": 4242, "tmux": "t.%9", "status": "waiting", "waitingFor": "permission prompt",
                       "kind": "interactive", "name": ss[0]["title"], "cwd": ss[0]["cwd"], "remote": False}
 g.live_sessions = core.live_sessions
-prompts.read = lambda lv: p
+card = {"kind": "Bash command", "title": "Create the made-this file in the demo folder", "question":
+        "Do you want to proceed?", "choices": [(1, "Yes"), (4, "No")], "step": None,
+        "text": "touch /tmp/demo/made-this", "can_allow": True, "why_not": "", "seen": "a:b"}
+prompts.read = lambda sid, lv, path: card
 w = g.Sessions()
 w.set_accept_focus(False)
 w.resize(1300, 860)

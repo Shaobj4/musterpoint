@@ -253,6 +253,7 @@ class Chat(Gtk.Box):
             return
         self.busy, gen, pos, known = True, self.gen, self.pos, self.known
         self.busy_since = time.time()
+        self.read_no = no = getattr(self, "read_no", 0) + 1
 
         def work():
             err = ""
@@ -262,7 +263,7 @@ class Chat(Gtk.Box):
                 parts = render(ent, agents.NAMES[agents.agent_of(s)])
             except Exception as e:
                 parts, late, new, err = [], [], pos, str(e) or e.__class__.__name__
-            GLib.idle_add(lambda: (self.add(gen, parts, new, late, err), False)[1])
+            GLib.idle_add(lambda: (no == self.read_no and self.add(gen, parts, new, late, err), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
     def add(self, gen, parts, pos, late=(), err=""):
@@ -351,11 +352,11 @@ class Chat(Gtk.Box):
         if self.perm_reading:
             return
         self.perm_reading = True
-        sid = self.s["id"]
+        sid, path = self.s["id"], self.s.get("path", "")
 
         def work():
             try:
-                p = prompts.read(lv)
+                p = prompts.read(sid, lv, path, wait=2)
             except Exception:
                 p = None
             GLib.idle_add(lambda: (self.put_perm(sid, lv, p), False)[1])
@@ -363,14 +364,15 @@ class Chat(Gtk.Box):
 
     def put_perm(self, sid, lv, p):
         self.perm_reading = False
-        if not self.s or self.s["id"] != sid or (p and p["sig"] == self.perm_sig):
+        key = (p["seen"], p["can_allow"]) if p else None
+        if not self.s or self.s["id"] != sid or (p and key == self.perm_sig):
             return
         for c in self.perm.get_children():
             c.destroy()
-        self.perm_sig = p["sig"] if p else None
+        self.perm_sig = key
         if p:
-            self.perm.pack_start(self.win.perm_widget(sid, lv, p, lambda ok, msg: self.note.set_text(msg)),
-                                 False, False, 0)
+            self.perm.pack_start(self.win.perm_widget(sid, lv, p, lambda ok, msg: self.note.set_text(msg),
+                                                      path=self.s.get("path", "")), False, False, 0)
             self.perm.show_all()
 
     def show_state(self):

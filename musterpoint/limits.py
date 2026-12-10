@@ -18,6 +18,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import time
@@ -326,14 +327,17 @@ def statusline_state():
     sl = d.get("statusLine")
     if not sl:
         return "none"
-    return "ours" if isinstance(sl, dict) and "musterpoint-statusline" in str(sl.get("command", "")) else "other"
+    return "ours" if isinstance(sl, dict) and str(sl.get("command", "")) in (STATUSLINE, shlex.quote(STATUSLINE)) \
+        else "other"
 
 
-def set_statusline(on):
-    """Add or remove Musterpoint's status line in Claude Code's settings. Returns a problem or "".
-    A backup of Claude's settings is kept the first time; someone else's status line is never replaced."""
+def edit_claude_settings(change):
+    """Change Claude Code's settings file safely. change(settings) edits the dict in place and returns a
+    problem, "" to go on, or None for "nothing to do". A backup is kept the first time; nothing is
+    written if the file changed meanwhile; a linked settings file stays linked. Returns a problem or ""."""
+    real = os.path.realpath(CLAUDE_SETTINGS)
     try:
-        with open(CLAUDE_SETTINGS) as fh:
+        with open(real) as fh:
             text = fh.read()
         d = json.loads(text) if text.strip() else {}
     except FileNotFoundError:
@@ -342,28 +346,95 @@ def set_statusline(on):
         return f"Claude's settings file can't be read ({e}), so it was left alone"
     if not isinstance(d, dict):
         return "Claude's settings file isn't a list of settings, so it was left alone"
-    state = statusline_state()
-    if on:
-        if state == "other":
-            return "Claude already has another status line; it was left as it is"
-        if state == "ours":
-            return ""
-        d["statusLine"] = {"type": "command", "command": STATUSLINE, "padding": 0}
-    else:
-        if state != "ours":
-            return ""
-        d.pop("statusLine", None)
+    problem = change(d)
+    if problem is None:
+        return ""
+    if problem:
+        return problem
     try:
         backup = CLAUDE_SETTINGS + ".before-musterpoint"
         if text and not os.path.exists(backup):
             with open(backup, "w") as fh:
                 fh.write(text)
             os.chmod(backup, 0o600)
-        os.makedirs(os.path.dirname(CLAUDE_SETTINGS), exist_ok=True)
-        core.atomic_write(CLAUDE_SETTINGS, json.dumps(d, indent=2) + "\n")
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        try:
+            with open(real) as fh:
+                now = fh.read()
+        except FileNotFoundError:
+            now = ""
+        if now != text:                                  # Claude changed it meanwhile: never overwrite that
+            return "Claude's settings changed just now; nothing was written, try again"
+        core.atomic_write(real, json.dumps(d, indent=2) + "\n")
     except OSError as e:
         return f"Claude's settings couldn't be saved ({e})"
     return ""
+
+
+def set_statusline(on):
+    """Add or remove Musterpoint's status line in Claude Code's settings. Returns a problem or "".
+    Someone else's status line is never replaced or removed."""
+    def change(d):
+        sl = d.get("statusLine")
+        ours = isinstance(sl, dict) and str(sl.get("command", "")) in (STATUSLINE, shlex.quote(STATUSLINE))
+        if on:
+            if sl and not ours:
+                return "Claude already has another status line; it was left as it is"
+            if ours:
+                return None
+            d["statusLine"] = {"type": "command", "command": shlex.quote(STATUSLINE), "padding": 0}
+            return ""
+        if not ours:
+            return None
+        d.pop("statusLine", None)
+        return ""
+    return edit_claude_settings(change)
+
+
+PERM_HOOK = os.path.join(HOME, ".local", "bin", "musterpoint-permission-hook")
+
+
+def _is_our_hook(h):
+    return isinstance(h, dict) and str(h.get("command", "")) in (PERM_HOOK, shlex.quote(PERM_HOOK))
+
+
+def permission_hook_state():
+    d = _read_json(CLAUDE_SETTINGS) or {}
+    groups = ((d.get("hooks") or {}).get("PermissionRequest") or []) if isinstance(d.get("hooks"), dict) else []
+    return any(_is_our_hook(h) for g in groups if isinstance(g, dict) for h in (g.get("hooks") or []))
+
+
+def set_permission_hook(on):
+    """Add or remove Musterpoint's PermissionRequest hook, leaving every other hook as it is."""
+    def change(d):
+        hooks = d.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            return "Claude's hooks setting isn't in the usual form, so it was left alone"
+        groups = hooks.get("PermissionRequest") or []
+        if not isinstance(groups, list):
+            return "Claude's permission hooks aren't in the usual form, so they were left alone"
+        have = any(_is_our_hook(h) for g in groups if isinstance(g, dict) for h in (g.get("hooks") or []))
+        if on:
+            if have:
+                return None
+            groups.append({"hooks": [{"type": "command", "command": shlex.quote(PERM_HOOK), "timeout": 10}]})
+            hooks["PermissionRequest"] = groups
+            return ""
+        if not have:
+            return None
+        kept = []
+        for g in groups:
+            if isinstance(g, dict) and isinstance(g.get("hooks"), list):
+                g = dict(g, hooks=[h for h in g["hooks"] if not _is_our_hook(h)])
+                if not g["hooks"]:
+                    continue
+            kept.append(g)
+        if kept:
+            hooks["PermissionRequest"] = kept
+        else:
+            hooks.pop("PermissionRequest", None)
+        return ""
+    return edit_claude_settings(change)
 
 
 BILLING_PAGES = {"claude": "https://claude.ai/settings/billing",

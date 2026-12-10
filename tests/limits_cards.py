@@ -100,6 +100,19 @@ out = subprocess.run([sys.executable, os.path.join(os.environ["SB_CODE"], "bin",
 assert out.startswith("Opus 5.5 · week 21%"), out
 assert json.load(open(limits.CLAUDE_LIVE))["rate_limits"]["seven_day"]["used_percentage"] == 21
 
+# the permission hook joins Claude's other hooks and leaves them exactly as they were
+json.dump({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "pause-check"}]}],
+                     "PermissionRequest": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "theirs"}]}]}},
+          open(limits.CLAUDE_SETTINGS, "w"))
+before = json.load(open(limits.CLAUDE_SETTINGS))
+assert limits.set_permission_hook(True) == "" and limits.permission_hook_state()
+d = json.load(open(limits.CLAUDE_SETTINGS))
+assert d["hooks"]["PostToolUse"] == before["hooks"]["PostToolUse"] and d["hooks"]["PermissionRequest"][0] == \
+    before["hooks"]["PermissionRequest"][0] and len(d["hooks"]["PermissionRequest"]) == 2
+assert limits.set_permission_hook(True) == "" and len(json.load(open(limits.CLAUDE_SETTINGS))["hooks"]["PermissionRequest"]) == 2
+assert limits.set_permission_hook(False) == "" and json.load(open(limits.CLAUDE_SETTINGS)) == before, "back exactly"
+assert not limits.permission_hook_state()
+
 # the Usage page shows a card per tool
 import musterpoint.gui as g
 from gi.repository import GLib, Gtk

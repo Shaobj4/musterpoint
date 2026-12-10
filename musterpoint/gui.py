@@ -584,7 +584,13 @@ class Sessions(Gtk.Window):
                                  _lim.statusline_state() == "ours", self.on_live_claude,
                                  "Claude Code then hands Musterpoint your weekly and 5-hour use after every reply, "
                                  "and shows them in one line at the bottom of each session. Off removes it again.")
-        self.toggles = [self.check_hand, self.open_chat, self.show_load_chk, self.live_claude, self.show_small, self.show_side,
+        self.perm_hook = check("Answer permission questions here (adds a small hook to Claude Code)",
+                               _lim.permission_hook_state(), self.on_perm_hook,
+                               "Claude hands each step it asks permission for to Musterpoint, so Musterpoint can "
+                               "show you the whole step and check the question before offering Allow. It decides "
+                               "nothing itself. Off removes the hook again.")
+        self.toggles = [self.check_hand, self.open_chat, self.show_load_chk, self.live_claude, self.perm_hook,
+                        self.show_small, self.show_side,
                         self.show_log, self.auto_sum,
                         self.auto_update,
                         self.cpu_model] + alerts
@@ -600,6 +606,18 @@ class Sessions(Gtk.Window):
         else:
             self.say("  ✅ Live Claude limits " + ("on: sessions show them after their next reply"
                                                   if b.get_active() else "off"))
+
+    def on_perm_hook(self, b):
+        from . import limits
+        problem = limits.set_permission_hook(b.get_active())
+        if problem:
+            self.say(f"  ❌ Answer permission questions: {problem}")
+            b.handler_block_by_func(self.on_perm_hook)
+            b.set_active(limits.permission_hook_state())
+            b.handler_unblock_by_func(self.on_perm_hook)
+        else:
+            self.say("  ✅ Answer permission questions here " + ("on: sessions use it from their next question"
+                                                              if b.get_active() else "off"))
 
     def menu_items(self):
         """(section, icon, label, short label, action)"""
@@ -1619,11 +1637,16 @@ class Sessions(Gtk.Window):
             p = None
             if "permission" in (lv.get("waitingFor") or ""):
                 try:
-                    p = prompts.read(lv)
+                    p = prompts.read(sid, lv, s.get("path", ""))
                 except Exception:
                     p = None
             if p:
-                card.pack_start(self.perm_widget(sid, lv, p, lambda ok, msg: self.render_needs()), False, False, 0)
+                card.pack_start(self.perm_widget(sid, lv, p, lambda ok, msg: self.render_needs(),
+                                                 path=s.get("path", "")), False, False, 0)
+                if not p["can_allow"] and not getattr(self, "_needs_again", False):
+                    self._needs_again = True          # Claude writes the step down a moment after asking
+                    GLib.timeout_add(2500, lambda: (setattr(self, "_needs_again", False),
+                                                    self.view_key == "needs" and self.render_needs(), False)[2])
             else:
                 l = Gtk.Label(xalign=0, label="Asking you right now — "
                               + ("a question" if lv.get("waitingFor") == "input needed"
@@ -1669,7 +1692,7 @@ class Sessions(Gtk.Window):
 
     # ---- permission questions ("Do you want to proceed?") ------------------------------
 
-    def perm_widget(self, sid, lv, p, done=None):
+    def perm_widget(self, sid, lv, p, done=None, path=""):
         """A session's permission question, with Allow once / Deny / Terminal."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.get_style_context().add_class("sb-perm")
@@ -1678,11 +1701,11 @@ class Sessions(Gtk.Window):
         h.set_markup(f"🔐 <b>Asks permission: {_esc(p['kind'] or 'a step')}</b>"
                      + (f"\n{_esc(p['title'])}" if p["title"] else ""))
         box.pack_start(h, False, False, 0)
-        if p["detail"]:
+        if p["text"]:
             d = Gtk.Label(xalign=0, yalign=0, selectable=True)
             d.set_line_wrap(True)
             d.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            d.set_markup(f"<tt>{_esc(p['detail'][:2000])}</tt>")
+            d.set_markup(f"<tt>{_esc(p['text'])}</tt>")         # all of it, from Claude's own record
             sw = Gtk.ScrolledWindow()
             sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             sw.set_max_content_height(150)
@@ -1693,8 +1716,10 @@ class Sessions(Gtk.Window):
         row = Gtk.Box(spacing=6)
         q = Gtk.Label(xalign=0)
         q.set_line_wrap(True)
-        q.set_markup(f"<small>{_esc(p['question'])} Other choices (always allow, auto mode) are in its "
-                     "window.</small>")
+        q.set_markup(f"<small>{_esc(p['question'])} Allow once = “{_esc(p['choices'][0][1])}”. Other choices "
+                     "(always allow, auto mode) are in its window."
+                     + (f"\n⚠ Allow isn't offered here: {_esc(p['why_not'])}." if not p["can_allow"] else "")
+                     + "</small>")
         row.pack_start(q, True, True, 0)
 
         def go(allow):
@@ -1703,7 +1728,7 @@ class Sessions(Gtk.Window):
 
             def work():
                 try:
-                    ok, msg = prompts.answer(lv, allow, p["sig"])
+                    ok, msg = prompts.answer(sid, lv, path, allow, p["seen"])
                 except Exception as e:
                     ok, msg = False, str(e)
                 t = self.by_id.get(sid, {}).get("title", sid[:8])[:50]
@@ -1717,6 +1742,7 @@ class Sessions(Gtk.Window):
                           "step and asks you what to do instead.", lambda: go(False)),
                 self._btn("Terminal", "utilities-terminal-symbolic", "Answer in its own window, for the "
                           "other choices.", lambda: self.raise_one(sid))]
+        btns[0].set_sensitive(p["can_allow"])
         for b in reversed(btns):
             b.set_valign(Gtk.Align.CENTER)
             row.pack_end(b, False, False, 0)
