@@ -15,6 +15,10 @@
 - **Live Claude limits** (Settings): adds a small status line to Claude Code that hands Musterpoint your
   weekly and 5-hour use after every reply and shows them at the bottom of each session. Claude's settings
   are backed up first, and someone else's status line is never replaced.
+- **A new icon**: sessions coming in from every side to one muster point (the old one was still
+  Switchboard's).
+- **The Machine and Usage pages use the whole width**: the session details panel steps aside there, the
+  tiles wrap onto more lines, and the window can be made narrow again.
 - **The chat view never just stops**: if reading the newest messages fails it says so, and after a few
   tries reads the whole conversation again.
 - **Typing boxes look like typing boxes**: a border and their own shade in every theme. The chosen round

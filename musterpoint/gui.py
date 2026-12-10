@@ -552,7 +552,7 @@ class Sessions(Gtk.Window):
         self.show_small = check("Show very short sessions", self.ui.get("small", False),
                                 lambda *_: (self.filter.refilter(), self.save_ui()))
         self.show_side = check("Show details panel", self.ui.get("side", True),
-                               lambda b: self.side.set_visible(b.get_active()))
+                               lambda b: self.fit_side())
         self.show_log = check("Show activity log", self.ui.get("log", True),
                               lambda b: self.logbox.set_visible(b.get_active()))
         self.auto_sum = check("Summarise new sessions automatically (local model)", self.ui.get("autosum", True),
@@ -824,6 +824,7 @@ class Sessions(Gtk.Window):
         box.pack_start(left, False, False, 0)
         self.view_key = self._start_view or self.ui.get("view", "all")
         self.pages = Gtk.Stack()          # instant switch between pages
+        self.pages.connect("notify::visible-child", lambda *_: self.fit_side())
         self.pages.connect("notify::visible-child", lambda *_: getattr(self, "chat", None)
                            and self.chat.make_room())
         self.pages.add_named(self.build_list(), "list")
@@ -922,11 +923,21 @@ class Sessions(Gtk.Window):
             self.pages.set_visible_child_name("list")
             self.filter.refilter()
 
+    WIDE = ("machine", "usage")                       # pages that need the room: no details panel
+
+    def fit_side(self):
+        """The details panel shows when you want it, except on pages that need the room."""
+        side = getattr(self, "side", None)
+        if side is None or not hasattr(self, "pages"):
+            return
+        side.set_visible(self.show_side.get_active() and self.pages.get_visible_child_name() not in self.WIDE)
+
     # ---- Today (daily digest) --------------------------------------------------------
 
-    def _page(self):
+    def _page(self, wide=False):
         sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # a wide page scrolls sideways when the window is narrow, instead of stopping it getting smaller
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC if wide else Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=8, margin_bottom=16)
         sw.add(box)
         return sw, box
@@ -1004,7 +1015,7 @@ class Sessions(Gtk.Window):
     # ---- Machine: what is using the computer, and which session started it -------------
 
     def build_machine(self):
-        sw, self.machine_box = self._page()
+        sw, self.machine_box = self._page(wide=True)
         self.machine_adv = self.ui.get("machine_adv", False)
         return sw
 
@@ -1123,7 +1134,10 @@ class Sessions(Gtk.Window):
                      "now, and which session started it. Pausing freezes a job where it is; Resume carries "
                      "on from the same point.</span></small>")
         box.pack_start(t, False, False, 0)
-        tiles = Gtk.Box(spacing=10, margin_start=14, margin_end=14, homogeneous=True)
+        tiles = WrapBox(margin_start=14, margin_end=14)    # wraps onto a second line when narrow
+        tiles.set_homogeneous(True)
+        tiles.set_min_children_per_line(2)
+        tiles.set_max_children_per_line(5)
         for k in ("cpu", "gpu", "vram", "mem", "temp"):
             if k in ("gpu", "vram") and not m["gpu"] and (k == "vram" or m["igpu"] is None):
                 continue
@@ -1491,7 +1505,7 @@ class Sessions(Gtk.Window):
     # ---- Usage ---------------------------------------------------------------------
 
     def build_usage(self):
-        sw, self.usage_box = self._page()
+        sw, self.usage_box = self._page(wide=True)
         return sw
 
     def render_usage(self):
@@ -2402,7 +2416,7 @@ class Sessions(Gtk.Window):
 
     def show_all(self):
         super().show_all()
-        self.side.set_visible(self.show_side.get_active())
+        self.fit_side()
         self.logbox.set_visible(self.show_log.get_active())
 
     # ---- remembering the layout ------------------------------------------------------
