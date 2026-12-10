@@ -75,27 +75,30 @@ def levels():
     if mem.get("SwapTotal"):
         out["swap_total"] = mem["SwapTotal"]
         out["swap_used"] = mem["SwapTotal"] - mem.get("SwapFree", 0)
-    fans, mode, drives = [], None, []
+    fans, drives = [], []
     for d, name in _hwmons():
-        if name == "amdgpu" and "cpu_watts" not in out:        # an AMD processor's built-in graphics
-            w = _num(os.path.join(d, "power1_average"), 1e6) or _num(os.path.join(d, "power1_input"), 1e6)
-            if w:
-                out["cpu_watts"] = w
+        if name == "amdgpu" and "cpu_watts" not in out:
+            vram = _num(os.path.join(d, "device", "mem_info_vram_total"))
+            if vram is not None and vram <= 4 * 2**30:  # an AMD processor's built-in graphics, not a card
+                w = _num(os.path.join(d, "power1_average"), 1e6) or _num(os.path.join(d, "power1_input"), 1e6)
+                if w:
+                    out["cpu_watts"] = w
+        dev = os.path.realpath(os.path.join(d, "device")) if os.path.exists(os.path.join(d, "device")) else d
+        own = {"0": "max", "1": "manual", "2": "auto"}.get(_read(os.path.join(d, "pwm1_enable")))
         for f in sorted(glob.glob(os.path.join(d, "fan[0-9]*_input"))):
             rpm = _num(f)
-            if rpm is not None:
-                fans.append({"rpm": rpm, "key": f"{name}:{os.path.basename(f)}"})
-        pwm = _read(os.path.join(d, "pwm1_enable"))
-        if pwm and mode is None:
-            mode = {"0": "max", "1": "manual", "2": "auto"}.get(pwm)
+            if rpm is not None:                       # each fan with its own controller's mode
+                fans.append({"rpm": rpm, "key": f"{dev}:{name}:{os.path.basename(f)}", "mode": own})
         if name in ("nvme", "drivetemp"):
             t = _num(os.path.join(d, "temp1_input"), 1000)
             if t:
                 drives.append(t)
-    learned = _fan_max(fans, mode)
+    learned = _fan_max(fans)
     for f in fans:
         f["max"] = learned.get(f["key"])
-    out["fans"], out["fan_mode"], out["drives"] = fans, mode, drives
+    modes = {f["mode"] for f in fans if f["mode"]}
+    out["fans"], out["drives"] = fans, drives
+    out["fan_mode"] = modes.pop() if len(modes) == 1 else ("mixed" if modes else None)
     for ps in sorted(glob.glob("/sys/class/power_supply/*")):
         typ = _read(os.path.join(ps, "type"))
         if typ == "Mains" and _read(os.path.join(ps, "online")):
@@ -103,11 +106,13 @@ def levels():
         elif typ == "Battery":
             cap = _num(os.path.join(ps, "capacity"))
             if cap is not None:
-                out["battery"] = {"percent": cap, "status": _read(os.path.join(ps, "status"))}
+                out.setdefault("batteries", []).append({"percent": cap, "status": _read(os.path.join(ps, "status"))})
+    if out.get("batteries"):
+        out["battery"] = out["batteries"][0]
     return out
 
 
-def _fan_max(fans, mode):
+def _fan_max(fans):
     """Each fan's real top speed, learned the first time it is seen running at full speed."""
     try:
         with open(FAN_MAX) as fh:
@@ -115,18 +120,18 @@ def _fan_max(fans, mode):
         known = known if isinstance(known, dict) else {}
     except (OSError, ValueError):
         known = {}
-    if mode == "max" and fans:
-        changed = False
-        for f in fans:
+    changed = False
+    for f in fans:
+        if f.get("mode") == "max":                     # only a fan its own controller runs at full speed
             if f["rpm"] > known.get(f["key"], 0):
                 known[f["key"]] = f["rpm"]
                 changed = True
-        if changed:
-            try:
-                core._private_dir(core.STATE)
-                core.atomic_write(FAN_MAX, json.dumps(known))
-            except OSError:
-                pass
+    if changed:
+        try:
+            core._private_dir(core.STATE)
+            core.atomic_write(FAN_MAX, json.dumps(known))
+        except OSError:
+            pass
     return known
 
 
@@ -139,9 +144,11 @@ def power_modes():
     ok, cur = _run(["powerprofilesctl", "get"], 5)
     ok2, lst = _run(["powerprofilesctl", "list"], 5)
     modes = re.findall(r"^\s*\*?\s*([\w-]+):\s*$", lst, re.M) if ok2 else []
+    if not ok or not modes:
+        return None, None                              # the service isn't running: say so, offer nothing
     order = ["power-saver", "balanced", "performance"]
-    modes = sorted(set(modes), key=lambda m: order.index(m) if m in order else 9) or order
-    return modes, cur.strip() if ok else None
+    modes = sorted(set(modes), key=lambda m: order.index(m) if m in order else 9)
+    return modes, cur.strip()
 
 
 def set_power_mode(mode):

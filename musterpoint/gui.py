@@ -1179,7 +1179,7 @@ class Sessions(Gtk.Window):
                 + "\n\nClick for the Machine page: what each session is using, pause, Game mode.")
             btn.show()
         if self.view_key == "machine" and self.pages.get_visible_child_name() == "machine":
-            self.render_machine(fresh=False)
+            self.render_machine(fresh=not getattr(self, "_mach_sig", None))
 
     def _remember(self, m):
         """Keep the last 10 minutes of each level for the gauges' lines."""
@@ -1235,10 +1235,11 @@ class Sessions(Gtk.Window):
             hw, bits = m.get("hw") or {}, []
             if hw.get("drives"):
                 bits.append("Drives " + " · ".join(f"{t:.0f}°C" for t in hw["drives"]))
-            b = hw.get("battery")
-            if hw.get("mains") is not None or b:
-                bits.append(("On mains" if hw.get("mains") else "On battery")
-                            + (f", battery {b['percent']:.0f}% ({b['status'].lower()})" if b else ""))
+            bats = hw.get("batteries") or []
+            where = "On mains" if hw.get("mains") else "On battery" if hw.get("mains") is False else ""
+            batt = ", ".join(f"battery {b['percent']:.0f}% ({b['status'].lower()})" for b in bats)
+            if where or batt:
+                bits.append(", ".join(x for x in (where, batt) if x))
             if hw.get("cpu_mhz_max"):
                 bits.append(f"processor up to {hw['cpu_mhz_max'] / 1000:.1f} GHz")
             info.set_text("  ·  ".join(bits))
@@ -1252,9 +1253,14 @@ class Sessions(Gtk.Window):
     def render_machine(self, fresh=True):
         from . import machine
         if not getattr(self, "_mach", None):
-            self.update_load(wait=True)               # the very first reading
-            if not getattr(self, "_mach", None):
-                return
+            box = self.machine_box                    # the very first reading comes in a moment
+            if not box.get_children():
+                l = Gtk.Label(label="Reading the machine…", margin=30)
+                l.get_style_context().add_class("sb-dim")
+                box.pack_start(l, False, False, 0)
+                box.show_all()
+            self.update_load()
+            return
         elif fresh:
             self.update_load()                        # newer numbers follow in a moment
         m = self._mach
@@ -1403,8 +1409,9 @@ class Sessions(Gtk.Window):
                                     "else 07:30)" if tool else "Needs a sleep tool (Settings: sleep_tool) to wake it by itself")
         self._wake.set_sensitive(bool(tool))
         for label, icon, tip, fn in (
-                ("Sleep now", "weather-clear-night-symbolic", "Sleep in a few seconds. It says so and waits if a "
-                 "session is still working.", lambda: self._sleep("now")),
+                ("Sleep now", "weather-clear-night-symbolic", ("Sleep in a few seconds; your sleep tool says so "
+                 "and waits if a session is still working." if tool else "Sleep straight away, after you say yes."),
+                 lambda: self._sleep("now")),
                 ("When my sessions finish", "alarm-symbolic", "Sleep once every Claude session has been quiet for "
                  "10 minutes (with a warning first).", lambda: self._sleep("done")),
                 ("Screens off", "display-symbolic", "Screens dark, everything keeps running; move the mouse "
@@ -1453,16 +1460,38 @@ class Sessions(Gtk.Window):
                 ("⏳ Waiting to sleep: " + st) if st else ""), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def _ctl_act(self, label, fn):
-        """Run a control in the background, say how it went, then read the machine again."""
+    def _ctl_act(self, label, fn, group=None):
+        """Run a control in the background, say how it went, then read the machine again. A group
+        (power mode, fans) takes one change at a time: its buttons wait until the last one is done."""
+        btns = [b for k, b in getattr(self, "_ctl", {}).items() if group and k.startswith(group + ":")]
+        for b in btns:
+            b.set_sensitive(False)
+
         def work():
             try:
                 ok, msg = fn()
             except Exception as e:
                 ok, msg = False, str(e)
-            GLib.idle_add(lambda: (self.say(f"  {'✅' if ok or ok is None else '❌'} {label}: {msg or 'done'}"),
-                                   self._mach_redraw(), self._sleep_refresh(), False)[3])
+
+            def done():
+                self.say(f"  {'✅' if ok or ok is None else '❌'} {label}: {msg or 'done'}")
+                for b in btns:
+                    b.set_sensitive(True)
+                self._mach_redraw()
+                self._sleep_refresh()
+                return False
+            GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
+
+    def _pick(self, group, chosen):
+        """Only the chosen button of a group stays pressed."""
+        self._ctl_quiet = True
+        try:
+            for k, b in self._ctl.items():
+                if k.startswith(group + ":"):
+                    b.set_active(k == f"{group}:{chosen}")
+        finally:
+            self._ctl_quiet = False
 
     def _on_mode(self, b, mode):
         from . import hardware
@@ -1473,7 +1502,8 @@ class Sessions(Gtk.Window):
             b.set_active(True)
             self._ctl_quiet = False
             return
-        self._ctl_act("Power mode " + self.MODE_NAMES.get(mode, mode), lambda: hardware.set_power_mode(mode))
+        self._pick("mode", mode)
+        self._ctl_act("Power mode " + self.MODE_NAMES.get(mode, mode), lambda: hardware.set_power_mode(mode), "mode")
 
     def _on_fans(self, b, mode):
         from . import hardware
@@ -1484,7 +1514,8 @@ class Sessions(Gtk.Window):
             b.set_active(True)
             self._ctl_quiet = False
             return
-        self._ctl_act("Fans " + mode, lambda: hardware.set_fans(mode))
+        self._pick("fans", mode)
+        self._ctl_act("Fans " + mode, lambda: hardware.set_fans(mode), "fans")
 
     def _wake_choice(self):
         wid = self._wake.get_active_id() or ""
@@ -1504,15 +1535,13 @@ class Sessions(Gtk.Window):
                 return
             self._ctl_act("Sleep", lambda: hardware.sleep_now(wake))
         elif what == "done":
-            ok_msg = hardware.sleep_when_done(wake)
-            if ok_msg[0] is None:                     # no sleep tool: this window watches
+            if hardware.sleep_tool():
+                self._ctl_act("Sleep when sessions finish", lambda: hardware.sleep_when_done(wake))
+            else:                                     # no sleep tool: this window watches
                 self._watch_done = time.time()
-                self._quiet_since = None
-                GLib.timeout_add_seconds(30, self._watch_sessions)
+                self._quiet_since = time.time()
+                GLib.timeout_add_seconds(15, self._watch_sessions)
                 self.say("  ⏳ Sleep when every session has been quiet for 10 minutes: watching")
-                self._sleep_refresh()
-            else:
-                self.say(f"  {'⏳' if ok_msg[0] else '❌'} Sleep when sessions finish: {ok_msg[1]}")
                 self._sleep_refresh()
         elif what == "screens":
             self._ctl_act("Screens off", hardware.screens_off)
@@ -1522,17 +1551,29 @@ class Sessions(Gtk.Window):
                 self.say("  ✅ Sleep when sessions finish: cancelled")
             self._ctl_act("Cancel sleep", hardware.sleep_cancel)
 
+    def _last_work(self):
+        """When anything last worked: a Claude session busy now, or any open session (from any tool)
+        writing to its conversation."""
+        live, last = live_sessions(), 0.0
+        for sid, v in live.items():
+            if v.get("status") in WORKING:
+                return time.time()
+            s = self.by_id.get(sid)
+            if s:
+                try:
+                    last = max(last, os.path.getmtime(s["path"]))
+                except OSError:
+                    pass
+        return last
+
     def _watch_sessions(self):
-        """Without a sleep tool: sleep once no session has been working for 10 minutes."""
+        """Without a sleep tool: sleep once nothing has worked for 10 minutes (looked at again just
+        before sleeping)."""
         from . import hardware
         if not getattr(self, "_watch_done", None):
             return False
-        busy = any(v.get("status") in WORKING for v in live_sessions().values())
-        if busy:
-            self._quiet_since = None
-        elif self._quiet_since is None:
-            self._quiet_since = time.time()
-        elif time.time() - self._quiet_since >= 600:
+        self._quiet_since = max(self._quiet_since or 0, self._last_work())
+        if time.time() - self._quiet_since >= 600 and time.time() - self._last_work() >= 600:
             self._watch_done = None
             self.say("  💤 Every session has been quiet for 10 minutes: sleeping")
             try:

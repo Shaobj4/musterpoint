@@ -90,6 +90,15 @@ def a():
     hardware.sleep_now = lambda wake=None, force=False: (slept.append(1), (True, "ok"))[1]
     w._sleep("done")
     assert w._watch_done and w._watch_sessions() is True and not slept
+    # an open session of another tool shows "idle" but is still writing: that counts as work
+    ss = core.all_sessions()
+    other = {ss[0]["id"]: {"pid": 1, "status": "idle", "kind": "agent", "tmux": "", "cwd": "", "name": "x"}}
+    g.live_sessions = lambda *a, **k: dict(other)
+    os.utime(ss[0]["path"])
+    w._quiet_since = time.time() - 601
+    assert w._watch_sessions() is True and not slept, "still working: no sleep"
+    old_t = time.time() - 700
+    os.utime(ss[0]["path"], (old_t, old_t))
     w._quiet_since = time.time() - 601
     assert w._watch_sessions() is False
     pump(1.0)

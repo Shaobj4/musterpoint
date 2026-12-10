@@ -11,6 +11,12 @@
   now**, **When my sessions finish** (once every session has been quiet for 10 minutes), **Screens off**
   and **Cancel**, with a wake choice when a sleep tool is set up (`sleep_tool`); otherwise the system's
   own suspend, and this window watches your sessions itself.
+- Reviewed by Kimi (through OpenCode); fixed from it: the window's own sleep watcher counts work in every
+  tool (any open session still writing), not only Claude's, and looks again just before sleeping; power
+  and fan changes go one at a time; the first reading never holds up the window; each fan keeps its own
+  controller's mode and top speed; processor power only from an AMD processor's built-in graphics;
+  every battery shown, and "on battery" only when known; power modes are offered only when the power
+  service answers.
 
 ## 0.13.0: answer Claude's permission questions
 
