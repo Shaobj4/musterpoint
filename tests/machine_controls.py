@@ -26,11 +26,15 @@ tool("powerprofilesctl", 'case "$1" in get) echo performance;; list) printf "  p
      '  balanced:\\n    Driver: x\\n\\n* performance:\\n    Driver: x\\n";; esac')
 fans = tool("fanctl", "")
 sleeper = tool("pretend-sleep", 'case "$1" in status) echo "Pending: nothing.";; esac')
+alarm = tool("pretend-alarm", 'case "$1" in json) echo \'{"alarms": [{"id": "9ea78e", "time": "07:40", "days": '
+                                 '["mo","fr"], "sound": "music", "enabled": true, "label": "Mon, Fri"}], "next": {"label": '
+                                 '"Mon 07:40"}, "ringing": false}\';; esac')
 for real in ("systemctl", "xset"):
     tool(real, "exit 1")                              # a call to any of these would be recorded, never acted on
 from musterpoint import config, hardware, core
 config.CFG["fan_command"] = fans + " {mode}"
 config.CFG["sleep_tool"] = sleeper
+config.CFG["alarm_tool"] = alarm
 calls = lambda: open(log).read().splitlines() if os.path.exists(log) else []
 
 assert hardware.power_modes() == (["power-saver", "balanced", "performance"], "performance")
@@ -43,6 +47,14 @@ assert hardware._wake_args(("at", "07:00")) == ["--wake", "07:00"]
 assert hardware._wake_args(("at", "7am; reboot")) == [] and hardware._wake_args(("none",)) == ["--no-wake"]
 assert hardware.sleep_when_done(("in", "30"))[0] and calls()[-1].endswith("pretend-sleep when-done --wake-in 30")
 assert hardware.sleep_status() == ""
+# the schedule: alarms through the alarm tool, every value checked first
+d = hardware.alarms()
+assert d["alarms"][0]["time"] == "07:40" and d["next"]["label"] == "Mon 07:40"
+assert hardware.alarm_add("06:45", ["sa", "mo"], "beep")[0] and calls()[-1].endswith("pretend-alarm add 06:45 --days mo,sa --sound beep")
+assert hardware.alarm_add("25:00", [], "music")[0] is False and hardware.alarm_add("07:00", ["xx"], "music")[0] is False
+assert hardware.alarm_add("07:00", [], "siren")[0] is False
+assert hardware.alarm_set("9ea78e", on=False)[0] and calls()[-1].endswith("pretend-alarm set 9ea78e --off")
+assert hardware.alarm_set("../x", on=True)[0] is False and hardware.alarm_rm("9ea78e")[0]
 lv = hardware.levels()
 assert isinstance(lv.get("fans"), list) and isinstance(lv.get("drives"), list)
 
@@ -77,6 +89,18 @@ def a():
     w._ctl["fans:" + other].set_active(True)
     pump(1.5)
     assert any(c.endswith("fanctl " + other) for c in calls()[n:]), calls()[n:]
+    texts = []
+
+    def walk(x):
+        if isinstance(x, Gtk.Label):
+            texts.append(x.get_text())
+        if isinstance(x, Gtk.Container):
+            for k in x.get_children():
+                walk(k)
+    pump(1.0)
+    walk(w._sched_box)
+    j = " ".join(texts)
+    assert "Schedule" in j and "07:40" in j and "Mo, Fr" in j and "next: Mon 07:40" in j, j
     w._wake.set_active_id("in:60")
     w._sleep("done")
     pump(0.5)

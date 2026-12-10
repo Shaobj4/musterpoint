@@ -168,8 +168,19 @@ def codex():
             if isinstance(w, dict) and w.get("used_percent") is not None:
                 resets = _ts(w.get("resets_at"))
                 if resets and resets < time.time():   # that window has reset since this reading
-                    out["notes"].append(f"{_window_name(w.get('window_minutes'))}: reset since your last Codex use "
-                                        f"(it was {float(w['used_percent']):.0f}% then)")
+                    mins = int(w.get("window_minutes") or 0)
+                    used_since = any(mtime(f) > resets for f in files)
+                    if mins and not used_since:       # no Codex use since the reset: it is at 0%, for sure
+                        nxt = resets
+                        while nxt <= time.time():
+                            nxt += mins * 60
+                        out["windows"].append({"name": _window_name(mins), "percent": 0.0, "resets": nxt,
+                                               "as_of": time.time(), "fresh": True})
+                        out["notes"].append(f"{_window_name(mins)}: started again; no Codex use since it reset "
+                                            f"(it was {float(w['used_percent']):.0f}% before)")
+                    else:
+                        out["notes"].append(f"{_window_name(mins)}: reset since this reading; use Codex once "
+                                            "for a new one")
                     continue
                 out["windows"].append({"name": _window_name(w.get("window_minutes")) + ("" if lid == "codex" else f" ({lid})"),
                                        "percent": float(w["used_percent"]), "resets": resets, "as_of": at})

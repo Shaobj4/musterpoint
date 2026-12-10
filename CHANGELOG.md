@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0: schedule, Focus mode and a livelier Machine page
+
+- **Schedule**: your alarms on the Machine page, through the alarm tool you name in the settings
+  (`alarm_tool`): each with its time, days and sound, an on/off switch and Delete; add one with a time,
+  the days (none = once) and music or beep; the next alarm, and **Stop the alarm** while one rings.
+- **Focus mode** (was Game mode): free the computer for whatever you are about to do yourself, a game,
+  video editing or a big export. It pauses the busy jobs your sessions and services started and never
+  your own programs.
+- **A temperature gauge**, amber from 70°C and red from 90°C, with the graphics card and drives beside it.
+- **Busy now, at a glance**: each row has its program's own icon (or the session's tool) and small meters
+  for its share of the processor, memory and graphics memory, lined up row under row.
+- **Usage page**: each plan window is a round meter. Codex's weekly meter shows a true 0% when its week
+  has started again and Codex hasn't been used since (instead of nothing).
+
 ## 0.14.0: the Machine page, at a glance and in control
 
 - **Round gauges** for the processor (load, temperature, speed, power), graphics (load, temperature,

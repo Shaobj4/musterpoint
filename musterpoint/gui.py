@@ -111,19 +111,18 @@ def _text_sort(col):
 class Gauge(Gtk.DrawingArea):
     """A round gauge with a 10-minute line under it: the level at a glance."""
 
-    def __init__(self, title):
+    def __init__(self, title, bands=(60, 85)):
         super().__init__()
-        self.title, self.pct, self.big, self.sub, self.hist = title, None, "…", "", []
-        self.set_size_request(132, 182)
+        self.title, self.pct, self.big, self.sub, self.hist, self.bands = title, None, "…", "", [], bands
+        self.set_size_request(106, 182)
         self.connect("draw", self.on_draw)
 
     def set(self, pct, big, sub="", hist=()):
         self.pct, self.big, self.sub, self.hist = pct, big, sub, list(hist)
         self.queue_draw()
 
-    @staticmethod
-    def level_colour(pct):
-        hexcol = GREEN if pct is None or pct < 60 else AMBER if pct < 85 else RED
+    def level_colour(self, pct):
+        hexcol = GREEN if pct is None or pct < self.bands[0] else AMBER if pct < self.bands[1] else RED
         h = hexcol.lstrip("#")
         return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
@@ -145,7 +144,7 @@ class Gauge(Gtk.DrawingArea):
         import math
         W, H = w.get_allocated_width(), w.get_allocated_height()
         fg = w.get_style_context().get_color(w.get_state_flags())
-        cx, cy, r = W / 2, 80, 46
+        cx, cy, r = W / 2, 80, 42
         self._text(cr, self.title.upper(), 8, True, cx, 14, 0.6, fg, W - 12)
         cr.new_path()                                 # (the text leaves a pen position behind)
         cr.set_line_width(10)
@@ -160,7 +159,7 @@ class Gauge(Gtk.DrawingArea):
             cr.new_path()
             cr.arc(cx, cy, r, a0, a0 + (a1 - a0) * max(0.0, min(1.0, self.pct / 100)))
             cr.stroke()
-        self._text(cr, self.big, 15, True, cx, cy - 3, 1.0, fg, 2 * r - 10)
+        self._text(cr, self.big, 14, True, cx, cy - 3, 1.0, fg, 2 * r - 8)
         if self.sub:                                  # in the gap at the bottom of the ring, full width
             self._text(cr, self.sub, 8, False, cx, cy + 40, 0.7, fg, W - 14)
         cr.new_path()
@@ -1176,7 +1175,7 @@ class Sessions(Gtk.Window):
             btn.set_tooltip_text("Busiest now:\n" + "\n".join(
                 f"• {g['title'][:50]}: CPU {g['cpu']:.0f}%, {self._gb(g['rss'])}"
                 + (f", graphics {self._gb(g['gpu'])}" if g["gpu"] else "") for g in top)
-                + "\n\nClick for the Machine page: what each session is using, pause, Game mode.")
+                + "\n\nClick for the Machine page: what each session is using, pause, Focus mode.")
             btn.show()
         if self.view_key == "machine" and self.pages.get_visible_child_name() == "machine":
             self.render_machine(fresh=not getattr(self, "_mach_sig", None))
@@ -1193,8 +1192,6 @@ class Sessions(Gtk.Window):
         g, hw = m.get("gpu") or {}, m.get("hw") or {}
         out = {}
         sub = []
-        if m.get("temp"):
-            sub.append(f"{m['temp']:.0f}°C")
         if hw.get("cpu_mhz"):
             sub.append(f"{hw['cpu_mhz'] / 1000:.1f} GHz")
         if hw.get("cpu_watts"):
@@ -1214,6 +1211,11 @@ class Sessions(Gtk.Window):
             pct = 100 * m["mem_used"] / m["mem_total"]
             sw = f" · swap {self._gb(hw['swap_used'])}" if hw.get("swap_used") else ""
             out["mem"] = (pct, self._gb(m["mem_used"]), f"of {self._gb(m['mem_total'])}{sw}")
+        if m.get("temp"):
+            bits = [f"graphics {g['temp']:.0f}°C"] if g.get("temp") else []
+            if hw.get("drives"):
+                bits.append(f"drives {max(hw['drives']):.0f}°C")
+            out["temp"] = (m["temp"], f"{m['temp']:.0f}°C", " · ".join(bits) or "processor")
         fans = hw.get("fans") or []
         if fans:
             pcts = [100 * f["rpm"] / f["max"] for f in fans if f.get("max")]
@@ -1222,8 +1224,8 @@ class Sessions(Gtk.Window):
             out["fans"] = (sum(pcts) / len(pcts) if pcts else None, f"{avg / 1000:.1f}k", f"rpm · {mode}".strip(" ·"))
         return out
 
-    GAUGES = (("cpu", "Processor"), ("gpu", "Graphics"), ("mem", "Memory"), ("vram", "Graphics memory"),
-              ("fans", "Fans"))
+    GAUGES = (("cpu", "Processor"), ("temp", "Temperature"), ("gpu", "Graphics"), ("mem", "Memory"),
+              ("vram", "Graphics memory"), ("fans", "Fans"))
 
     def _fill_gauges(self, m):
         lv, hist = self._levels(m), getattr(self, "_hist", {})
@@ -1271,9 +1273,11 @@ class Sessions(Gtk.Window):
         sig = ([(g["key"], g["paused"]) for g in shown], bool(game), self.machine_adv)
         if not fresh and sig == getattr(self, "_mach_sig", None):
             for g in shown:                           # same rows: just new numbers
-                l = getattr(self, "_mach_nums", {}).get(g["key"])
-                if l:
-                    l.set_markup(self._mach_numbers(g))
+                bars = getattr(self, "_mach_nums", {}).get(g["key"])
+                if bars:
+                    for (l, bar, label), (_lab, pct, text) in zip(bars, self._share(g)):
+                        l.set_markup(f"<small><span alpha='60%'>{label}</span> <b>{_esc(text)}</b></small>")
+                        bar.set_value(max(0.0, min(100.0, pct)))
             self._fill_gauges(m)
             return
         self._mach_sig, self._mach_nums, self._mach_tiles = sig, {}, {}
@@ -1288,14 +1292,14 @@ class Sessions(Gtk.Window):
         box.pack_start(t, False, False, 0)
         tiles = WrapBox(margin_start=14, margin_end=14)    # wraps onto more lines when narrow
         tiles.set_min_children_per_line(2)
-        tiles.set_max_children_per_line(5)
+        tiles.set_max_children_per_line(6)
         tiles.set_column_spacing(10)
         self._gauges = {}
         have = self._levels(m)
         for k, title in self.GAUGES:
             if k not in have:
                 continue
-            g = Gauge(title)
+            g = Gauge(title, (70, 90) if k == "temp" else (60, 85))
             c = Gtk.Box()
             c.get_style_context().add_class("sb-card")
             c.pack_start(g, True, True, 0)
@@ -1307,17 +1311,20 @@ class Sessions(Gtk.Window):
         self._mach_info.get_style_context().add_class("sb-dim")
         box.pack_start(self._mach_info, False, False, 0)
         box.pack_start(self._mach_controls(m), False, False, 0)
+        self._sched_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=14, margin_end=14,
+                                  margin_top=4)
+        box.pack_start(self._sched_box, False, False, 0)
 
         gm = Gtk.Box(spacing=12, margin_start=14, margin_end=14, margin_top=4)
         gm.get_style_context().add_class("sb-card")
         sw = Gtk.Switch(active=bool(game), valign=Gtk.Align.CENTER)
-        sw.set_tooltip_text("On: pauses every job your sessions started, and your own services, that is "
-                            "using real resources. Never your games, browser, launchers or the desktop. "
-                            "Off: resumes exactly those.")
+        sw.set_tooltip_text("Free the computer for what you are about to do yourself (a game, video editing, "
+                            "a big export…). On: pauses every busy job your sessions or services started. "
+                            "Never your own programs, games, browser or the desktop. Off: resumes exactly those.")
         gl = Gtk.Label(xalign=0)
         gl.set_line_wrap(True)
         n = len(machine.game_mode_targets(m))
-        gl.set_markup("<b>🎮 Game mode</b>\n<small>" + (
+        gl.set_markup("<b>🎯 Focus mode</b>  <small><span alpha='60%'>free the computer for your own work</span></small>\n<small>" + (
             f"On: {len(game)} job{'s' if len(game) != 1 else ''} paused. Turn it off to resume them."
             if game else (f"Pauses {n} busy job{'s' if n != 1 else ''} started by your sessions or services, "
                           "and keeps your games, browser and the desktop running." if n else
@@ -1349,6 +1356,7 @@ class Sessions(Gtk.Window):
             box.pack_start(self._mach_card(g), False, False, 0)
         box.show_all()
         self._fill_gauges(m)
+        self._fill_schedule()
 
     # ---- Machine controls: power mode, fans, sleep ------------------------------------------
 
@@ -1460,7 +1468,7 @@ class Sessions(Gtk.Window):
                 ("⏳ Waiting to sleep: " + st) if st else ""), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def _ctl_act(self, label, fn, group=None):
+    def _ctl_act(self, label, fn, group=None, after=None):
         """Run a control in the background, say how it went, then read the machine again. A group
         (power mode, fans) takes one change at a time: its buttons wait until the last one is done."""
         btns = [b for k, b in getattr(self, "_ctl", {}).items() if group and k.startswith(group + ":")]
@@ -1477,6 +1485,8 @@ class Sessions(Gtk.Window):
                 self.say(f"  {'✅' if ok or ok is None else '❌'} {label}: {msg or 'done'}")
                 for b in btns:
                     b.set_sensitive(True)
+                if after:
+                    after()
                 self._mach_redraw()
                 self._sleep_refresh()
                 return False
@@ -1585,6 +1595,113 @@ class Sessions(Gtk.Window):
             return False
         return True
 
+    # ---- Schedule: alarms (through the alarm tool in the settings) ---------------------------
+
+    DAY_NAMES = (("mo", "Mo"), ("tu", "Tu"), ("we", "We"), ("th", "Th"), ("fr", "Fr"), ("sa", "Sa"), ("su", "Su"))
+
+    def _fill_schedule(self):
+        from . import hardware
+        box = getattr(self, "_sched_box", None)
+        if box is None or not hardware.alarm_tool():
+            if box is not None:
+                box.hide()
+            return
+
+        def work():
+            try:
+                d = hardware.alarms()
+            except Exception:
+                d = None
+            GLib.idle_add(lambda: (self._show_schedule(d), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_schedule(self, d):
+        from . import hardware
+        box = self._sched_box
+        for c in box.get_children():
+            c.destroy()
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.get_style_context().add_class("sb-card")
+        head = Gtk.Box(spacing=8)
+        h = Gtk.Label(xalign=0)
+        nxt = (d or {}).get("next")
+        h.set_markup("<b>⏰ Schedule</b>  <small><span alpha='60%'>"
+                     + (_esc(f"next: {nxt.get('label') or nxt.get('time')}" if isinstance(nxt, dict)
+                             else f"next: {nxt}") if nxt else "no alarm due") + "</span></small>")
+        head.pack_start(h, True, True, 0)
+        if (d or {}).get("ringing"):
+            stop = self._btn("Stop the alarm", "media-playback-stop-symbolic", "Stop whatever is ringing.",
+                             lambda: self._ctl_act("Alarm stopped", hardware.alarm_stop), "destructive-action")
+            head.pack_end(stop, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        if d is None:
+            l = Gtk.Label(xalign=0, label="The alarm tool didn't answer just now.")
+            l.get_style_context().add_class("sb-dim")
+            card.pack_start(l, False, False, 0)
+        for a in (d or {}).get("alarms", []):
+            if not isinstance(a, dict) or not a.get("id"):
+                continue
+            row = Gtk.Box(spacing=10)
+            t = Gtk.Label(xalign=0)
+            t.set_markup(f"<span size='large'><b>{_esc(str(a.get('time', '')))}</b></span>")
+            row.pack_start(t, False, False, 0)
+            days = a.get("days") or []
+            when = ", ".join(n for k, n in self.DAY_NAMES if k in days) if days else (a.get("label") or "once")
+            l = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            l.set_markup(f"{_esc(when)}  <small><span alpha='60%'>"
+                         f"{'🎵 music' if a.get('sound') == 'music' else '🔔 beep'}</span></small>")
+            row.pack_start(l, True, True, 0)
+            sw = Gtk.Switch(active=bool(a.get("enabled")), valign=Gtk.Align.CENTER)
+            sw.set_tooltip_text("On or off (it stays in the list either way)")
+            sw.connect("state-set", lambda _s, on, aid=a["id"]: (
+                self._ctl_act("Alarm " + ("on" if on else "off"), lambda: hardware.alarm_set(aid, on=on),
+                              after=self._fill_schedule), False)[1])
+            row.pack_end(sw, False, False, 0)
+            rm = self._btn(None, "user-trash-symbolic", "Delete this alarm",
+                           lambda aid=a["id"]: self._ctl_act("Alarm deleted", lambda: hardware.alarm_rm(aid),
+                                                             after=self._fill_schedule))
+            rm.set_valign(Gtk.Align.CENTER)
+            row.pack_end(rm, False, False, 0)
+            card.pack_start(row, False, False, 0)
+        add = WrapBox()
+        hh = Gtk.SpinButton.new_with_range(0, 23, 1)
+        mm = Gtk.SpinButton.new_with_range(0, 59, 5)
+        hh.set_value(7)
+        mm.set_value(30)
+        for sp in (hh, mm):
+            sp.set_wrap(True)
+            sp.connect("output", lambda s_: (s_.set_text(f"{int(s_.get_value()):02d}"), True)[1])
+        tbox = Gtk.Box(spacing=2)
+        tbox.pack_start(hh, False, False, 0)
+        tbox.pack_start(Gtk.Label(label=":"), False, False, 0)
+        tbox.pack_start(mm, False, False, 0)
+        add.pack_start(tbox)
+        dayb = Gtk.Box()
+        dayb.get_style_context().add_class("linked")
+        picks = {}
+        for k, n in self.DAY_NAMES:
+            b = Gtk.ToggleButton(label=n)
+            b.set_tooltip_text("No days picked: it rings once, the next time it is that time")
+            dayb.add(b)
+            picks[k] = b
+        add.pack_start(dayb)
+        snd = Gtk.ComboBoxText()
+        snd.append("music", "🎵 music")
+        snd.append("beep", "🔔 beep")
+        snd.set_active_id("music")
+        add.pack_start(snd)
+
+        def go():
+            time_ = f"{int(hh.get_value()):02d}:{int(mm.get_value()):02d}"
+            days = [k for k, b in picks.items() if b.get_active()]
+            sound = snd.get_active_id() or "music"
+            self._ctl_act(f"Alarm {time_} added", lambda: hardware.alarm_add(time_, days, sound),
+                          after=self._fill_schedule)
+        add.pack_start(self._btn("Add alarm", "list-add-symbolic", "Add this alarm", go, "suggested-action"))
+        card.pack_start(add, False, False, 0)
+        box.pack_start(card, False, False, 0)
+        box.show_all()
+
     WHO = {"session": "started by session", "job": "background job", "service": "your service",
            "app": "your program", "self": "Musterpoint", "system": "desktop"}
 
@@ -1616,11 +1733,51 @@ class Sessions(Gtk.Window):
         bits.append("running " + ago(up).replace(" ago", ""))
         return "<small>" + _esc(" · ".join(bits)) + "</small>"
 
+    def _mach_icon(self, g):
+        """A picture for each row: the program's own icon, the session's tool, or a sign for the kind."""
+        size = 32
+        theme = Gtk.IconTheme.get_default()
+        if g["kind"] == "session" and g.get("owner") in self.by_id:
+            pb = badge(agents.agent_of(self.by_id[g["owner"]]))
+            if pb:
+                return Gtk.Image.new_from_pixbuf(pb.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR))
+        if g["kind"] == "self" and os.path.exists(ICON_FILE):
+            return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(ICON_FILE, size, size))
+        names = []
+        if g["kind"] == "app":
+            m = re.match(r"app-(?:flatpak-)?(.+?)(?:-\d+)?\.scope$", g.get("unit") or "")
+            if m:
+                aid = m[1]
+                names += [aid, aid.lower(), aid.split(".")[-1].lower()]
+            exe = os.path.basename((g["procs"][0]["cmd"] or "").split(" ", 1)[0]) if g["procs"] else ""
+            names += [exe, exe + "-browser", g["title"].lower(), g["title"].lower() + "-browser"]
+        names += {"job": ["input-gaming-symbolic"] if g.get("game") else ["system-run-symbolic"],
+                  "service": ["preferences-system-symbolic"], "session": ["utilities-terminal-symbolic"],
+                  "system": ["computer-symbolic"]}.get(g["kind"], []) + ["application-x-executable"]
+        for n in names:
+            if n and theme.has_icon(n):
+                return Gtk.Image.new_from_icon_name(n, Gtk.IconSize.DND)
+        return Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DND)
+
+    def _share(self, g):
+        """[(label, percent of the whole machine, text)] for a row's small meters."""
+        m = getattr(self, "_mach", None) or {}
+        cores = m.get("cores") or 1
+        out = [("CPU", min(100.0, g["cpu"] / cores), f"{g['cpu'] / cores:.0f}%"),
+               ("Memory", 100 * g["rss"] / m["mem_total"] if m.get("mem_total") else 0, self._gb(g["rss"]))]
+        vt = (m.get("gpu") or {}).get("mem_total")
+        if vt:
+            out.append(("Graphics", 100 * g["gpu"] / vt, self._gb(g["gpu"]) if g["gpu"] else "—"))
+        return out
+
     def _mach_card(self, g):
         from . import machine
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=14, margin_end=14)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=14, margin_end=14)
         card.get_style_context().add_class("sb-card")
-        top = Gtk.Box(spacing=8)
+        top = Gtk.Box(spacing=10)
+        icon = self._mach_icon(g)
+        icon.set_valign(Gtk.Align.CENTER)
+        top.pack_start(icon, False, False, 0)
         t = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         who = self.WHO.get(g["kind"], "")
         if g["kind"] == "job" and g["owner"]:
@@ -1629,9 +1786,27 @@ class Sessions(Gtk.Window):
         owner = g["owner_title"] if g["kind"] != "session" else ""
         t.set_markup(("⏸ " if g["paused"] else "") + f"<b>{_esc(g['title'])}</b>\n<small><span alpha='60%'>"
                      f"{_esc(who)}{(' “' + _esc(owner[:60]) + '”') if owner else ''}"
-                     f"{' · paused' if g['paused'] else ''}{' · game, never paused by Game mode' if g.get('game') else ''}"
+                     f"{' · paused' if g['paused'] else ''}{' · game, never paused by Focus mode' if g.get('game') else ''}"
                      "</span></small>")
         top.pack_start(t, True, True, 0)
+        meters = Gtk.Box(spacing=14)
+        bars = []
+        for label, pct, text in self._share(g):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            l = Gtk.Label(xalign=0)
+            l.set_markup(f"<small><span alpha='60%'>{label}</span> <b>{_esc(text)}</b></small>")
+            bar = Gtk.LevelBar(min_value=0, max_value=100, value=max(0.0, min(100.0, pct)))
+            bar.set_size_request(86, 6)
+            col.pack_start(l, False, False, 0)
+            col.pack_start(bar, False, False, 0)
+            meters.pack_start(col, False, False, 0)
+            bars.append((l, bar, label))
+        meters.set_valign(Gtk.Align.CENTER)
+        top.pack_start(meters, False, False, 0)
+        self._mach_nums[g["key"]] = bars
+        acts = Gtk.Box(spacing=6)                     # the same width on every row, so the meters line up
+        acts.set_size_request(200, -1)
+        top.pack_end(acts, False, False, 0)
         if g["kind"] not in ("system", "self"):
             if g["paused"]:
                 b = self._btn("Resume", "media-playback-start-symbolic",
@@ -1642,18 +1817,17 @@ class Sessions(Gtk.Window):
                               "memory, and Resume carries on from the same point.",
                               lambda g=g: self.machine_do(g["key"], g))
             b.set_valign(Gtk.Align.CENTER)
-            top.pack_end(b, False, False, 0)
+            acts.pack_end(b, False, False, 0)
         if g["owner"] and g["owner"] in self.by_id:
             s = self._btn("Session", "go-jump-symbolic", "Show the session that started it.",
                           lambda sid=g["owner"]: self.machine_show_session(sid))
             s.set_valign(Gtk.Align.CENTER)
-            top.pack_end(s, False, False, 0)
+            acts.pack_end(s, False, False, 0)
         card.pack_start(top, False, False, 0)
-        nums = Gtk.Label(xalign=0)
-        nums.set_markup(self._mach_numbers(g))
-        self._mach_nums[g["key"]] = nums
-        card.pack_start(nums, False, False, 0)
         if self.machine_adv:
+            nums = Gtk.Label(xalign=0)
+            nums.set_markup(self._mach_numbers(g))
+            card.pack_start(nums, False, False, 0)
             ex = Gtk.Expander(label=f"{len(g['procs'])} program{'s' if len(g['procs']) != 1 else ''}"
                               + (f" · {g['unit']}" if g.get("unit") else ""))
             lst = Gtk.Label(xalign=0, selectable=True)
@@ -1690,7 +1864,7 @@ class Sessions(Gtk.Window):
         self.update_load()
 
     def machine_game(self, on, wait=False):
-        """Game mode on: pause every busy job sessions or services started; off: resume those.
+        """Focus mode on: pause every busy job sessions or services started; off: resume those.
         A job that can't be resumed stays on the list, and you're told."""
         from . import machine
 
@@ -1705,7 +1879,7 @@ class Sessions(Gtk.Window):
                 held = machine.paused()
                 held["_game"] = sorted(set(held.get("_game") or []) | set(done))
                 machine._save_paused(held)
-                msg = f"  🎮 Game mode on: {len(done)} job{'s' if len(done) != 1 else ''} paused"
+                msg = f"  🎯 Focus mode on: {len(done)} job{'s' if len(done) != 1 else ''} paused"
             else:
                 keys, stuck = held.get("_game") or [], []
                 for k in keys:
@@ -1719,7 +1893,7 @@ class Sessions(Gtk.Window):
                 else:
                     held.pop("_game", None)
                 machine._save_paused(held)
-                msg = (f"  🎮 Game mode off: {len(keys) - len(left)} of {len(keys)} resumed"
+                msg = (f"  🎯 Focus mode off: {len(keys) - len(left)} of {len(keys)} resumed"
                        + (f"; still paused: {', '.join(stuck)}" if stuck else ""))
             GLib.idle_add(lambda: (self.say(msg), self._mach_redraw(), False)[2])
         if wait:
@@ -1816,21 +1990,17 @@ class Sessions(Gtk.Window):
                            lambda u=t.get("link") or limits.BILLING_PAGES[t["tool"]]: self.open_url(u))
             top.pack_start(pg, False, False, 0)
         card.pack_start(top, False, False, 0)
-        for w in t["windows"]:
-            row = Gtk.Box(spacing=10)
-            n = Gtk.Label(xalign=0, label=w["name"])
-            n.set_size_request(110, -1)
-            row.pack_start(n, False, False, 0)
-            bar = Gtk.LevelBar(min_value=0, max_value=100, value=min(100, max(0, w["percent"])))
-            bar.set_size_request(220, -1)
-            bar.set_valign(Gtk.Align.CENTER)
-            row.pack_start(bar, False, False, 0)
-            txt = Gtk.Label(xalign=0)
-            txt.set_markup(f"<b>{w['percent']:.0f}%</b> used · resets {_esc(self._when(w['resets']))}"
-                           + (" · <b>limit reached</b>" if w.get("limited") else "")
-                           + f"  <small><span alpha='60%'>as of {_esc(self._when(w['as_of']))}</span></small>")
-            row.pack_start(txt, False, False, 0)
-            card.pack_start(row, False, False, 0)
+        if t["windows"]:
+            meters = WrapBox()
+            meters.set_max_children_per_line(6)
+            for w in t["windows"]:                    # a round meter per window: used, and when it resets
+                gauge = Gauge(w["name"] + (" · limit reached" if w.get("limited") else ""))
+                gauge.set_size_request(150, 150)
+                gauge.set(w["percent"], f"{w['percent']:.0f}%", "resets " + self._when(w["resets"]))
+                gauge.set_tooltip_text(f"{w['percent']:.0f}% used, resets {self._when(w['resets'])} "
+                                       f"(as of {self._when(w['as_of'])})")
+                meters.pack_start(gauge)
+            card.pack_start(meters, False, False, 0)
         lines = list(t.get("notes") or [])
         if t["tool"] == "claude" and not t["windows"]:
             lines.append("Live weekly and 5-hour use: switch on Settings > Live Claude limits; they appear "

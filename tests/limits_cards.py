@@ -144,7 +144,17 @@ def b():
     walk(w._limits_box)
     j = " ".join(texts)
     assert "Plans, limits and billing" in j and "Claude Code" in j and "Codex" in j and "OpenCode" in j, j[:600]
-    assert "55%" in j and "Hit the weekly limit" in j and "kimi-k3.1-pro" in j, j[:900]
+    gauges = []
+
+    def find(x):
+        if isinstance(x, g.Gauge):
+            gauges.append(x)
+        if isinstance(x, Gtk.Container):
+            for k in x.get_children():
+                find(k)
+    find(w._limits_box)
+    assert any(x.big == "55%" and x.pct == 55.0 for x in gauges), [(x.title, x.big) for x in gauges]
+    assert "Hit the weekly limit" in j and "kimi-k3.1-pro" in j, j[:900]
     print("ALL PASSED")
     os._exit(0)
 

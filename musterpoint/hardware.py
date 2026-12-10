@@ -250,3 +250,94 @@ def screens_off():
     if shutil.which("xset"):
         return _run(["xset", "dpms", "force", "off"], 10)
     return False, "can't switch the screens off here"
+
+
+# ---- schedule (alarms) ----------------------------------------------------------------------
+#
+# Through the alarm tool you name in the settings ("alarm_tool": a program that understands
+# json / add HH:MM [--days mo,tu,..] [--sound music|beep] / set ID [--time] [--days] [--sound]
+# [--on|--off] / rm ID / stop). Every value is checked before it is passed on.
+
+DAYS = ("mo", "tu", "we", "th", "fr", "sa", "su")
+
+
+def alarm_tool():
+    name = os.path.expanduser((config.CFG.get("alarm_tool") or "").strip())
+    if not name:
+        return None
+    p = name if os.path.isabs(name) else shutil.which(name)
+    return p if p and os.path.exists(p) and os.access(p, os.X_OK) else None
+
+
+def alarms():
+    """{"alarms": [{"id", "time", "days", "sound", "enabled", "label"}], "next", "ringing"} or None."""
+    tool = alarm_tool()
+    if not tool:
+        return None
+    ok, out = _run([tool, "json"], 10)
+    try:
+        d = json.loads(out) if ok else None
+    except ValueError:
+        d = None
+    return d if isinstance(d, dict) and isinstance(d.get("alarms"), list) else None
+
+
+def _alarm_args(time_=None, days=None, sound=None):
+    args = []
+    if time_ is not None:
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", time_ or ""):
+            raise ValueError("a time like 07:30")
+        args.append(time_)
+    if days is not None:
+        if days == "once" or not days:
+            args += ["--days", "once"] if days == "once" else []
+        elif all(d in DAYS for d in days):
+            args += ["--days", ",".join(d for d in DAYS if d in days)]
+        else:
+            raise ValueError("days are mo, tu, we, th, fr, sa, su")
+    if sound is not None:
+        if sound not in ("music", "beep"):
+            raise ValueError("the sound is music or beep")
+        args += ["--sound", sound]
+    return args
+
+
+def alarm_add(time_, days, sound):
+    tool = alarm_tool()
+    if not tool:
+        return False, "no alarm tool is set up (Settings: alarm_tool)"
+    try:
+        args = _alarm_args(time_, list(days) or None, sound)
+    except ValueError as e:
+        return False, str(e)
+    return _run([tool, "add", *args], 10)
+
+
+def alarm_set(aid, on=None, time_=None, days=None, sound=None):
+    tool = alarm_tool()
+    if not tool:
+        return False, "no alarm tool is set up (Settings: alarm_tool)"
+    if not re.fullmatch(r"[0-9a-f]{4,16}", aid or ""):
+        return False, "not an alarm"
+    args = []
+    try:
+        if time_ is not None:
+            args += ["--time", _alarm_args(time_)[0]]
+        args += _alarm_args(None, days, sound)
+    except ValueError as e:
+        return False, str(e)
+    if on is not None:
+        args.append("--on" if on else "--off")
+    return _run([tool, "set", aid, *args], 10)
+
+
+def alarm_rm(aid):
+    tool = alarm_tool()
+    if not tool or not re.fullmatch(r"[0-9a-f]{4,16}", aid or ""):
+        return False, "not an alarm"
+    return _run([tool, "rm", aid], 10)
+
+
+def alarm_stop():
+    tool = alarm_tool()
+    return _run([tool, "stop"], 10) if tool else (False, "no alarm tool is set up")
