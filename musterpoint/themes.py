@@ -142,6 +142,10 @@ tooltip, tooltip.background, tooltip.background.csd {{ background: {fg}; color: 
     border: 1px solid {border}; border-radius: 6px; box-shadow: none; text-shadow: none; opacity: 1; }}
 tooltip decoration {{ background: transparent; box-shadow: none; }}
 .sb-load.sb-hot, .sb-load.sb-hot label {{ color: {red}; }}
+.sb-perm {{ border: 2px solid {amber}; border-radius: 8px; padding: 8px; background-color: {bg2}; }}
+.sb-textbox {{ border: 1px solid {border}; border-radius: 6px; background-color: {bg2}; }}
+.sb-textbox textview, .sb-textbox textview text, textview.sb-textbox, textview.sb-textbox text {{
+    background-color: {bg2}; color: {fg}; }}
 tooltip *, tooltip label {{ color: {bg}; background: transparent; text-shadow: none; opacity: 1; }}
 menuitem, modelbutton {{ color: {fg}; text-shadow: none; }}
 menuitem:hover, modelbutton:hover {{ background-color: {accent}; color: {sel}; }}
@@ -153,7 +157,8 @@ infobar, infobar.info, infobar revealer > box {{ background-color: {accent}; col
     border: none; }}
 infobar button {{ background: transparent; color: {sel}; border-color: {sel}; }}
 checkbutton check, radiobutton radio {{ background: {bg2}; border-color: {dim}; }}
-checkbutton check:checked {{ background: {accent}; color: {sel}; }}
+checkbutton check:checked, radiobutton radio:checked {{ background: {accent}; color: {sel};
+    border-color: {accent}; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: {border}; }}
 .sb-side {{ background-color: {bg2}; }}

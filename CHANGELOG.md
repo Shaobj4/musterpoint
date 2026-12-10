@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.0: answer Claude's permission questions
+
+- **Allow or deny a permission question from Musterpoint.** When a session asks "Do you want to proceed?",
+  the chat view and Needs you show what it wants to do (the kind of step, its description and the command
+  or change) with **Allow once**, **Deny** and **Terminal**. Musterpoint answers only when Claude says the
+  session is waiting for permission and its screen still shows exactly the question you saw; Allow presses
+  the first choice ("Yes", this once) and Deny presses Esc. Choices that change settings ("always allow",
+  "auto mode") stay in the session's own window. Sessions opened by Musterpoint (in tmux) only.
+- **Live Claude limits** (Settings): adds a small status line to Claude Code that hands Musterpoint your
+  weekly and 5-hour use after every reply and shows them at the bottom of each session. Claude's settings
+  are backed up first, and someone else's status line is never replaced.
+- **The chat view never just stops**: if reading the newest messages fails it says so, and after a few
+  tries reads the whole conversation again.
+- **Typing boxes look like typing boxes**: a border and their own shade in every theme. The chosen round
+  button is filled in the theme's colour, like the tick boxes.
+
 ## 0.12.0: plans, limits and billing
 
 - **The Usage page shows each tool's limits**, read from the tool's own files on your computer, never with

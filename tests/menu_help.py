@@ -45,6 +45,8 @@ def a():
         css = theme_css(t)
         assert css.count("tooltip, tooltip.background") == 1, name
         assert contrast(t["fg"], t["bg"]) >= 4.5, name
+        prov = Gtk.CssProvider()
+        prov.load_from_data(g.CSS + css.encode())     # one unknown word would drop the whole theme
     print("ALL PASSED")
     os._exit(0)
 

@@ -314,6 +314,58 @@ def set_billing_day(tool, day):
     return problem
 
 
+# ---- live Claude limits through Claude Code's status line --------------------------------
+
+CLAUDE_SETTINGS = os.path.join(HOME, ".claude", "settings.json")
+STATUSLINE = os.path.join(HOME, ".local", "bin", "musterpoint-statusline")
+
+
+def statusline_state():
+    """"ours", "other" (someone else's status line is set up) or "none"."""
+    d = _read_json(CLAUDE_SETTINGS) or {}
+    sl = d.get("statusLine")
+    if not sl:
+        return "none"
+    return "ours" if isinstance(sl, dict) and "musterpoint-statusline" in str(sl.get("command", "")) else "other"
+
+
+def set_statusline(on):
+    """Add or remove Musterpoint's status line in Claude Code's settings. Returns a problem or "".
+    A backup of Claude's settings is kept the first time; someone else's status line is never replaced."""
+    try:
+        with open(CLAUDE_SETTINGS) as fh:
+            text = fh.read()
+        d = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        text, d = "", {}
+    except (OSError, ValueError) as e:
+        return f"Claude's settings file can't be read ({e}), so it was left alone"
+    if not isinstance(d, dict):
+        return "Claude's settings file isn't a list of settings, so it was left alone"
+    state = statusline_state()
+    if on:
+        if state == "other":
+            return "Claude already has another status line; it was left as it is"
+        if state == "ours":
+            return ""
+        d["statusLine"] = {"type": "command", "command": STATUSLINE, "padding": 0}
+    else:
+        if state != "ours":
+            return ""
+        d.pop("statusLine", None)
+    try:
+        backup = CLAUDE_SETTINGS + ".before-musterpoint"
+        if text and not os.path.exists(backup):
+            with open(backup, "w") as fh:
+                fh.write(text)
+            os.chmod(backup, 0o600)
+        os.makedirs(os.path.dirname(CLAUDE_SETTINGS), exist_ok=True)
+        core.atomic_write(CLAUDE_SETTINGS, json.dumps(d, indent=2) + "\n")
+    except OSError as e:
+        return f"Claude's settings couldn't be saved ({e})"
+    return ""
+
+
 BILLING_PAGES = {"claude": "https://claude.ai/settings/billing",
                  "codex": "https://chatgpt.com/#settings/Account",
                  "opencode": "https://opencode.ai/console"}

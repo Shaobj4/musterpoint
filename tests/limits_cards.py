@@ -80,6 +80,26 @@ assert tools[0]["billing_from"] == "you" and tools[0]["billing"] > now
 limits.set_billing_day("claude", None)
 assert limits.billing_day("claude") is None
 
+# Live Claude limits: added to Claude's settings with a backup, never over someone else's, removed cleanly
+os.makedirs(os.path.dirname(limits.CLAUDE_SETTINGS), exist_ok=True)
+json.dump({"model": "opus", "hooks": {"x": 1}}, open(limits.CLAUDE_SETTINGS, "w"))
+assert limits.set_statusline(True) == "" and limits.statusline_state() == "ours"
+d = json.load(open(limits.CLAUDE_SETTINGS))
+assert d["model"] == "opus" and d["hooks"] == {"x": 1} and "musterpoint-statusline" in d["statusLine"]["command"]
+assert json.load(open(limits.CLAUDE_SETTINGS + ".before-musterpoint")) == {"model": "opus", "hooks": {"x": 1}}
+assert limits.set_statusline(False) == "" and "statusLine" not in json.load(open(limits.CLAUDE_SETTINGS))
+json.dump({"statusLine": {"type": "command", "command": "my-own-line"}}, open(limits.CLAUDE_SETTINGS, "w"))
+assert "another status line" in limits.set_statusline(True)
+assert json.load(open(limits.CLAUDE_SETTINGS))["statusLine"]["command"] == "my-own-line", "never replaced"
+assert limits.set_statusline(False) == "" and limits.statusline_state() == "other", "and never removed"
+import subprocess
+out = subprocess.run([sys.executable, os.path.join(os.environ["SB_CODE"], "bin", "musterpoint-statusline")],
+                     input=json.dumps({"model": {"display_name": "Opus 5.5"}, "rate_limits": {"seven_day": {
+                         "used_percentage": 21, "resets_at": int(now + 9999)}}}), capture_output=True, text=True,
+                     env=dict(os.environ, HOME=H)).stdout
+assert out.startswith("Opus 5.5 · week 21%"), out
+assert json.load(open(limits.CLAUDE_LIVE))["rate_limits"]["seven_day"]["used_percentage"] == 21
+
 # the Usage page shows a card per tool
 import musterpoint.gui as g
 from gi.repository import GLib, Gtk

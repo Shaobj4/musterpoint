@@ -117,6 +117,7 @@ sed -i "1s|.*|#!$PY|" "$NEW/bin/musterpoint"     # the Python that was just chec
 for d in musterpoint bin data; do rm -rf "${APP:?}/$d" && mv "$NEW/$d" "$APP/$d"; done
 rm -rf "$NEW" "${APP:?}/switchboard"                # (the code under its old name)
 ln -sfnT "$APP/bin/musterpoint" "$BIN/musterpoint"
+ln -sfnT "$APP/bin/musterpoint-statusline" "$BIN/musterpoint-statusline"   # for Live Claude limits (off until chosen)
 # The old command keeps working for anyone who had it: a keyboard shortcut, a script.
 if [ $OLD_LAUNCHER = 1 ]; then ln -sfnT "$APP/bin/musterpoint" "$BIN/switchboard"; fi
 rm -f "$HOME/.local/share/applications/switchboard.desktop" "$HOME/.config/autostart/switchboard-helper.desktop"

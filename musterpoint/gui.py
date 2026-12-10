@@ -35,6 +35,8 @@ from . import (activity, agents, claims, config, context, family, handover, mic,
                todo)
 from .badges import badge                      # noqa: E402
 from . import help as helptext                 # noqa: E402
+from . import prompts                          # noqa: E402
+from .core import _pane as core_pane           # noqa: E402
 from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 
 # store columns
@@ -43,6 +45,8 @@ from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 UI = os.path.join(STATE, "ui.json")      # sort, window size, divider positions
 
 CSS = b"""
+.sb-perm { border: 2px solid #e3b341; border-radius: 8px; padding: 8px; margin-top: 4px; }
+.sb-textbox { border: 1px solid rgba(128,128,128,0.55); border-radius: 6px; }
 .sb-load { font-size: small; padding: 2px 8px; }
 .sb-load.sb-hot, .sb-load.sb-hot label { color: #f85149; font-weight: bold; }
 .sb-title      { font-size: 15pt; font-weight: 800; }
@@ -575,10 +579,27 @@ class Sessions(Gtk.Window):
                                               self.update_load()),
                                    "Processor, graphics card and temperature, beside Find. Click it for the "
                                    "Machine page")
-        self.toggles = [self.check_hand, self.open_chat, self.show_load_chk, self.show_small, self.show_side,
+        from . import limits as _lim
+        self.live_claude = check("Live Claude limits (adds a small status line to Claude Code)",
+                                 _lim.statusline_state() == "ours", self.on_live_claude,
+                                 "Claude Code then hands Musterpoint your weekly and 5-hour use after every reply, "
+                                 "and shows them in one line at the bottom of each session. Off removes it again.")
+        self.toggles = [self.check_hand, self.open_chat, self.show_load_chk, self.live_claude, self.show_small, self.show_side,
                         self.show_log, self.auto_sum,
                         self.auto_update,
                         self.cpu_model] + alerts
+
+    def on_live_claude(self, b):
+        from . import limits
+        problem = limits.set_statusline(b.get_active())
+        if problem:
+            self.say(f"  ❌ Live Claude limits: {problem}")
+            b.handler_block_by_func(self.on_live_claude)
+            b.set_active(limits.statusline_state() == "ours")
+            b.handler_unblock_by_func(self.on_live_claude)
+        else:
+            self.say("  ✅ Live Claude limits " + ("on: sessions show them after their next reply"
+                                                  if b.get_active() else "off"))
 
     def menu_items(self):
         """(section, icon, label, short label, action)"""
@@ -1386,8 +1407,8 @@ class Sessions(Gtk.Window):
             card.pack_start(row, False, False, 0)
         lines = list(t.get("notes") or [])
         if t["tool"] == "claude" and not t["windows"]:
-            lines.append("Live weekly and 5-hour use: needs Musterpoint's small status line script in Claude "
-                         "(not added yet).")
+            lines.append("Live weekly and 5-hour use: switch on Settings > Live Claude limits; they appear "
+                         "after a session's next reply.")
         for h in t.get("hits", [])[:3]:
             k = h["kind"][0].lower() + h["kind"][1:] if not h["kind"].startswith(("Fable", "Opus", "Sonnet")) else h["kind"]
             lines.append(f"Hit the {k} on {self._when(h['at'])}"
@@ -1595,10 +1616,20 @@ class Sessions(Gtk.Window):
                 continue
             s = self.by_id.get(sid, {"id": sid, "title": lv["name"]})
             card = self._card(s, now=True)
-            l = Gtk.Label(xalign=0, label="Asking you right now — "
-                          + ("a question" if lv.get("waitingFor") == "input needed"
-                             else (lv.get("waitingFor") or "waiting for you")))
-            card.pack_start(l, False, False, 0)
+            p = None
+            if "permission" in (lv.get("waitingFor") or ""):
+                try:
+                    p = prompts.read(lv)
+                except Exception:
+                    p = None
+            if p:
+                card.pack_start(self.perm_widget(sid, lv, p, lambda ok, msg: self.render_needs()), False, False, 0)
+            else:
+                l = Gtk.Label(xalign=0, label="Asking you right now — "
+                              + ("a question" if lv.get("waitingFor") == "input needed"
+                                 else (lv.get("waitingFor") or "waiting for you"))
+                              + ("" if core_pane(lv) else ". Answer it in its window."))
+                card.pack_start(l, False, False, 0)
             self.needs_box.pack_start(card, False, False, 0)
             any_ = True
         for s in sorted(self.sessions, key=lambda x: x["mtime"], reverse=True):
@@ -1635,6 +1666,62 @@ class Sessions(Gtk.Window):
             l.get_style_context().add_class("sb-dim")
             self.needs_box.pack_start(l, False, False, 0)
         self.needs_box.show_all()
+
+    # ---- permission questions ("Do you want to proceed?") ------------------------------
+
+    def perm_widget(self, sid, lv, p, done=None):
+        """A session's permission question, with Allow once / Deny / Terminal."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.get_style_context().add_class("sb-perm")
+        h = Gtk.Label(xalign=0)
+        h.set_line_wrap(True)
+        h.set_markup(f"🔐 <b>Asks permission: {_esc(p['kind'] or 'a step')}</b>"
+                     + (f"\n{_esc(p['title'])}" if p["title"] else ""))
+        box.pack_start(h, False, False, 0)
+        if p["detail"]:
+            d = Gtk.Label(xalign=0, yalign=0, selectable=True)
+            d.set_line_wrap(True)
+            d.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            d.set_markup(f"<tt>{_esc(p['detail'][:2000])}</tt>")
+            sw = Gtk.ScrolledWindow()
+            sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sw.set_max_content_height(150)
+            sw.set_propagate_natural_height(True)
+            sw.add(d)
+            sw.get_style_context().add_class("sb-textbox")
+            box.pack_start(sw, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        q = Gtk.Label(xalign=0)
+        q.set_line_wrap(True)
+        q.set_markup(f"<small>{_esc(p['question'])} Other choices (always allow, auto mode) are in its "
+                     "window.</small>")
+        row.pack_start(q, True, True, 0)
+
+        def go(allow):
+            for b in btns:
+                b.set_sensitive(False)
+
+            def work():
+                try:
+                    ok, msg = prompts.answer(lv, allow, p["sig"])
+                except Exception as e:
+                    ok, msg = False, str(e)
+                t = self.by_id.get(sid, {}).get("title", sid[:8])[:50]
+                GLib.idle_add(lambda: (self.say(f"  {'✅' if ok else '❌'} {t}: {msg}"),
+                                       done and done(ok, msg), False)[2])
+            threading.Thread(target=work, daemon=True).start()
+        btns = [self._btn("Allow once", "object-select-symbolic", "Say yes to this one step (choice 1). "
+                          "Musterpoint checks first that the session is still asking exactly this.",
+                          lambda: go(True), "suggested-action"),
+                self._btn("Deny", "process-stop-symbolic", "Say no (like pressing Esc): Claude stops this "
+                          "step and asks you what to do instead.", lambda: go(False)),
+                self._btn("Terminal", "utilities-terminal-symbolic", "Answer in its own window, for the "
+                          "other choices.", lambda: self.raise_one(sid))]
+        for b in reversed(btns):
+            b.set_valign(Gtk.Align.CENTER)
+            row.pack_end(b, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        return box
 
     # ---- answers and "I did it" --------------------------------------------------------
 
@@ -1942,7 +2029,23 @@ class Sessions(Gtk.Window):
                 isinstance(w, Gtk.Container) and any(on(c) for c in w.get_children()))
         return on(self.needs_box)
 
+    @staticmethod
+    def textbox(widget):
+        """Make a multi-line typing box look like one: a border and its own shade, in every theme."""
+        if not isinstance(widget, Gtk.TextView):
+            return
+
+        def mark(*_):
+            p = widget.get_parent()
+            target = p if isinstance(p, Gtk.ScrolledWindow) else widget
+            target.get_style_context().add_class("sb-textbox")
+        if widget.get_parent():
+            mark()
+        else:
+            widget.connect("parent-set", mark)
+
     def _mic(self, row, widget):
+        self.textbox(widget)
         b = mic.button(widget, self.say)
         if b:
             row.pack_start(b, False, False, 0)

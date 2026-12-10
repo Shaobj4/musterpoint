@@ -8,12 +8,14 @@ program adds new messages and scrolls.
 import json
 import os
 import threading
+import time
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gtk, Gdk, GLib, WebKit2      # noqa: E402
 
+from . import prompts
 from . import activity, agents, core, handover, mic, pickup    # noqa: E402
 from .reader import Reader, build_html, render, _hex   # noqa: E402
 
@@ -82,6 +84,9 @@ class Chat(Gtk.Box):
         self.next_btn.set_margin_end(8)
         line.pack_end(self.next_btn, False, False, 0)
         self.pack_start(line, False, False, 2)
+        self.perm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=8, margin_end=8)
+        self.perm_sig, self.perm_reading = None, False
+        self.pack_start(self.perm, False, False, 0)   # a permission question, while it asks one
         row = Gtk.Box(spacing=6, margin=8)
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
                                  top_margin=6, bottom_margin=6, accepts_tab=False)
@@ -232,7 +237,10 @@ class Chat(Gtk.Box):
         return True
 
     def more(self):
-        """Add what has been written since."""
+        """Add what has been written since. A read that fails is said, and after a few the
+        conversation is read again from the start, so the chat never just stops."""
+        if self.busy and time.time() - getattr(self, "busy_since", 0) > 20:
+            self.busy = False                         # a read that never came back
         if self.pos is None or self.busy:
             return
         s = next((x for x in self.win.sessions if x["id"] == self.s["id"]), self.s)
@@ -244,21 +252,35 @@ class Chat(Gtk.Box):
         if size == self.pos:
             return
         self.busy, gen, pos, known = True, self.gen, self.pos, self.known
+        self.busy_since = time.time()
 
         def work():
+            err = ""
             try:
                 ent, new = core.transcript_part(s["path"], pos, known)
                 late = [(e["id"], e["text"]) for e in ent if e["role"] == "result" and e["text"]]
                 parts = render(ent, agents.NAMES[agents.agent_of(s)])
-            except Exception:
-                parts, late, new = [], [], pos
-            GLib.idle_add(lambda: (self.add(gen, parts, new, late), False)[1])
+            except Exception as e:
+                parts, late, new, err = [], [], pos, str(e) or e.__class__.__name__
+            GLib.idle_add(lambda: (self.add(gen, parts, new, late, err), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def add(self, gen, parts, pos, late=()):
+    def add(self, gen, parts, pos, late=(), err=""):
         self.busy = False
         if gen != self.gen:
             return
+        if err:
+            self.fails = getattr(self, "fails", 0) + 1
+            self.note.set_text(f"Couldn't read the newest messages ({err[:120]})"
+                               + ("; reading the whole conversation again…" if self.fails >= 3 else "; trying again"))
+            if self.fails >= 3:
+                self.fails = 0
+                s = next((x for x in self.win.sessions if x["id"] == self.s["id"]), self.s)
+                self.open(s)
+            return
+        if getattr(self, "fails", 0):
+            self.fails = 0
+            self.sig = None                           # put the usual note back
         self.pos = pos
         for tid, text in late:                        # a slow step has finished
             self.js("(function(){var t=" + json.dumps(text).replace("<", "\\u003c") + ",i="
@@ -317,8 +339,43 @@ class Chat(Gtk.Box):
         if on and self.s:
             self.panel.load(self.s)
 
+    def show_perm(self, lv):
+        """While the session asks a permission question: show it here, with Allow once / Deny."""
+        asking = bool(lv) and lv.get("status") == "waiting" and "permission" in (lv.get("waitingFor") or "")
+        if not asking:
+            if self.perm_sig is not None:
+                for c in self.perm.get_children():
+                    c.destroy()
+                self.perm_sig = None
+            return
+        if self.perm_reading:
+            return
+        self.perm_reading = True
+        sid = self.s["id"]
+
+        def work():
+            try:
+                p = prompts.read(lv)
+            except Exception:
+                p = None
+            GLib.idle_add(lambda: (self.put_perm(sid, lv, p), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def put_perm(self, sid, lv, p):
+        self.perm_reading = False
+        if not self.s or self.s["id"] != sid or (p and p["sig"] == self.perm_sig):
+            return
+        for c in self.perm.get_children():
+            c.destroy()
+        self.perm_sig = p["sig"] if p else None
+        if p:
+            self.perm.pack_start(self.win.perm_widget(sid, lv, p, lambda ok, msg: self.note.set_text(msg)),
+                                 False, False, 0)
+            self.perm.show_all()
+
     def show_state(self):
         lv = self.win.live.get(self.s["id"])
+        self.show_perm(lv)
         claude = agents.agent_of(self.s) == "claude"
         word = "closed" if not lv else "open" if not claude else {
             "busy": "◐ working", "shell": "◐ working", "idle": "● ready",

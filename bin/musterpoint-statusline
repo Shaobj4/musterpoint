@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Musterpoint's status line for Claude Code.
+
+Claude Code runs this after each reply and hands it a little JSON on standard input, including your
+plan's live limits (rate_limits: five_hour / seven_day, used_percentage, resets_at). This saves those
+numbers where Musterpoint reads them (~/.local/state/musterpoint/claude-limits.json) and prints one
+short line for the bottom of the session. It reads nothing else and sends nothing anywhere.
+Switch it on or off in Musterpoint: Settings > Live Claude limits.
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+
+STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "musterpoint")
+
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except ValueError:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    rl = d.get("rate_limits") if isinstance(d.get("rate_limits"), dict) else {}
+    keep = {}
+    for k in ("five_hour", "seven_day"):
+        w = rl.get(k)
+        if isinstance(w, dict) and isinstance(w.get("used_percentage"), (int, float)):
+            keep[k] = {"used_percentage": w["used_percentage"], "resets_at": w.get("resets_at")}
+    if keep:
+        try:
+            os.makedirs(STATE, mode=0o700, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".claude-limits-", dir=STATE)
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"captured_at": time.time(), "rate_limits": keep}, fh)
+            os.replace(tmp, os.path.join(STATE, "claude-limits.json"))
+        except OSError:
+            pass
+    model = d.get("model") if isinstance(d.get("model"), dict) else {}
+    bits = [model.get("display_name")] if model.get("display_name") else []
+    for k, name in (("seven_day", "week"), ("five_hour", "5h")):
+        w = keep.get(k)
+        if not w:
+            continue
+        when = ""
+        if k == "seven_day":
+            try:
+                when = time.strftime(" (resets %a %H:%M)", time.localtime(float(w["resets_at"])))
+            except (TypeError, ValueError):
+                pass
+        bits.append(f"{name} {w['used_percentage']:.0f}%{when}")
+    print(" · ".join(bits))
+
+
+if __name__ == "__main__":
+    main()
