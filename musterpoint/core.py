@@ -1753,7 +1753,8 @@ def ago(ts):
     if s < 86400:
         return f"{int(s // 3600)} h ago"
     if s < 7 * 86400:
-        return f"{int(s // 86400)} days ago"
+        d = int(s // 86400)
+        return f"{d} day{'s' if d != 1 else ''} ago"
     return time.strftime("%d %b %Y", time.localtime(ts))
 
 

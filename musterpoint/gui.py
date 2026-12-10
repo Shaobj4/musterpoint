@@ -42,6 +42,8 @@ from .themes import THEMES, SYSTEM, theme_css      # noqa: E402
 UI = os.path.join(STATE, "ui.json")      # sort, window size, divider positions
 
 CSS = b"""
+.sb-load { font-size: small; padding: 2px 8px; }
+.sb-load.sb-hot, .sb-load.sb-hot label { color: #f85149; font-weight: bold; }
 .sb-title      { font-size: 15pt; font-weight: 800; }
 .sb-dim        { opacity: 0.65; }
 .sb-key        { opacity: 0.55; font-size: 9pt; font-weight: bold; }
@@ -388,6 +390,10 @@ class Sessions(Gtk.Window):
         self.set_titlebar(self.header)
         self.search_btn = Gtk.ToggleButton()
         self.search_btn.set_tooltip_text("Search   Ctrl+F")
+        self.load_btn = Gtk.Button(label="CPU …", relief=Gtk.ReliefStyle.NONE)
+        self.load_btn.get_style_context().add_class("sb-load")
+        self.load_btn.set_no_show_all(True)
+        self.load_btn.connect("clicked", lambda *_: self.go_machine())
         self.bin_imgs, self.bin_full = [], False
         self.build_toggles()
         self.agent, self.agents_here = self.ui.get("agent", "all"), ["claude"]
@@ -428,6 +434,7 @@ class Sessions(Gtk.Window):
         if self.layout == "sidebar":
             hb.pack_end(new)
             hb.pack_end(self.search_btn)
+            hb.pack_end(self.load_btn)
         else:
             hb.pack_start(new)
             if self.layout == "icons":
@@ -453,6 +460,7 @@ class Sessions(Gtk.Window):
             menu.set_popover(self.build_menu(menu))
             hb.pack_end(menu)
             hb.pack_end(self.search_btn)
+            hb.pack_end(self.load_btn)
         if self.layout != "clean" and len(self.agents_here) > 1:
             (hb.pack_start if self.layout == "sidebar" else hb.pack_end)(self.agent_pick())
         self.header.show_all()
@@ -561,7 +569,13 @@ class Sessions(Gtk.Window):
                                 self.ui.get("check_hand", True), lambda *_: self.save_ui(),
                                 "It compares the handover with the whole conversation and adds what "
                                 "is missing, before part 2 opens. Uses some of your Claude allowance")
-        self.toggles = [self.check_hand, self.open_chat, self.show_small, self.show_side, self.show_log, self.auto_sum,
+        self.show_load_chk = check("Show the machine's load in the top bar", self.ui.get("show_load", True),
+                                   lambda b: (self.ui.__setitem__("show_load", b.get_active()), self.save_ui(),
+                                              self.update_load()),
+                                   "Processor, graphics card and temperature, beside Find. Click it for the "
+                                   "Machine page")
+        self.toggles = [self.check_hand, self.open_chat, self.show_load_chk, self.show_small, self.show_side,
+                        self.show_log, self.auto_sum,
                         self.auto_update,
                         self.cpu_model] + alerts
 
@@ -776,6 +790,7 @@ class Sessions(Gtk.Window):
         self.pages.add_named(self.build_needs(), "needs")
         self.pages.add_named(self.build_today(), "today")
         self.pages.add_named(self.build_usage(), "usage")
+        self.pages.add_named(self.build_machine(), "machine")
         self.chat = None                              # made the first time it's needed
         box.pack_start(self.pages, True, True, 0)
         return box
@@ -801,6 +816,7 @@ class Sessions(Gtk.Window):
                 ("needs", "⏳  Needs you", needs, "Views"),
                 ("today", "☀  Today", 0, "Views"),
                 ("usage", "📊  Usage", 0, "Views"),
+                ("machine", "💻  Machine", 0, "Views"),
                 ("fav", "⭐  Favourites", sum(1 for s in vis if s["fav"]), "Views"),
                 ("open", "●  Open now", sum(1 for s in vis if s["id"] in self.live), "Views")]
         for g in GROUPS:
@@ -843,7 +859,8 @@ class Sessions(Gtk.Window):
         self.nav.select_row(select or self.nav.get_row_at_index(0))
         self._nav_building = False
 
-    PAGES = {"needs": "render_needs", "today": "render_today", "usage": "render_usage"}
+    PAGES = {"needs": "render_needs", "today": "render_today", "usage": "render_usage",
+             "machine": "render_machine"}
 
     def on_nav(self, _lb, row):
         if row is None:
@@ -943,6 +960,269 @@ class Sessions(Gtk.Window):
             GLib.idle_add(self.say, "☀ daily digest " + (f"written in {rec['seconds']} s" if ok
                                                           else f"failed: {rec}"))
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- Machine: what is using the computer, and which session started it -------------
+
+    def build_machine(self):
+        sw, self.machine_box = self._page()
+        self.machine_adv = self.ui.get("machine_adv", False)
+        return sw
+
+    def machine_sample(self):
+        """A fresh reading (the sampler compares it with the last one for the busy numbers)."""
+        from . import machine
+        if not hasattr(self, "_sampler"):
+            self._sampler = machine.Sampler()
+            machine.sample(self._sampler, self.live, self.sessions)
+            time.sleep(0.3)
+        self._mach = machine.sample(self._sampler, self.live, self.sessions)
+        return self._mach
+
+    @staticmethod
+    def _gb(n):
+        return f"{n / 2**30:.1f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB"
+
+    def load_text(self, m):
+        """The slim line in the top bar: processor, graphics card, temperature."""
+        parts = [f"CPU {m['cpu']:.0f}%" if m["cpu"] is not None else "CPU …"]
+        if m["gpu"] and m["gpu"]["util"] is not None:
+            parts.append(f"GPU {m['gpu']['util']:.0f}%")
+        elif m["igpu"] is not None:
+            parts.append(f"GPU {m['igpu']}%")
+        if m["temp"]:
+            parts.append(f"{m['temp']:.0f}°C")
+        return " · ".join(parts)
+
+    def update_load(self):
+        """Every few seconds: the top bar's load line (and the Machine page, when it is shown)."""
+        btn = getattr(self, "load_btn", None)
+        if not btn or not self.ui.get("show_load", True):
+            if btn:
+                btn.hide()
+            return
+        try:
+            m = self.machine_sample()
+        except Exception as e:                        # a missing tool must never stop the window
+            btn.set_label("load: ?")
+            btn.set_tooltip_text(f"Couldn't read the machine's load: {e}")
+            return
+        btn.set_label(self.load_text(m))
+        hot = (m["temp"] or 0) >= 90 or (m["gpu"] and (m["gpu"]["util"] or 0) >= 80)
+        ctx = btn.get_style_context()
+        (ctx.add_class if hot else ctx.remove_class)("sb-hot")
+        top = [g for g in m["groups"] if g["kind"] not in ("system",)][:3]
+        btn.set_tooltip_text("Busiest now:\n" + "\n".join(
+            f"• {g['title'][:50]}: CPU {g['cpu']:.0f}%, {self._gb(g['rss'])}"
+            + (f", graphics {self._gb(g['gpu'])}" if g["gpu"] else "") for g in top)
+            + "\n\nClick for the Machine page: what each session is using, pause, Game mode.")
+        btn.show()
+        if self.view_key == "machine" and self.pages.get_visible_child_name() == "machine":
+            self.render_machine(fresh=False)
+
+    def go_machine(self):
+        for r in self.nav.get_children():
+            if getattr(r, "key", "") == "machine":
+                self.nav.select_row(r)
+
+    def render_machine(self, fresh=True):
+        from . import machine
+        m = self.machine_sample() if fresh or not getattr(self, "_mach", None) else self._mach
+        held = machine.paused()
+        game = held.get("_game") or []
+        shown = [g for g in m["groups"] if self.machine_adv or g["paused"] or g["heavy"]
+                 or (g["kind"] in ("job", "service") and g["cpu"] >= 1)]
+        sig = ([(g["key"], g["paused"]) for g in shown], bool(game), self.machine_adv)
+        if not fresh and sig == getattr(self, "_mach_sig", None):
+            for g in shown:                           # same rows: just new numbers
+                l = getattr(self, "_mach_nums", {}).get(g["key"])
+                if l:
+                    l.set_markup(self._mach_numbers(g))
+            for k, l in getattr(self, "_mach_tiles", {}).items():
+                l.set_markup(self._mach_tile(m, k))
+            return
+        self._mach_sig, self._mach_nums, self._mach_tiles = sig, {}, {}
+        box = self.machine_box
+        for c in box.get_children():
+            box.remove(c)
+        t = Gtk.Label(xalign=0, margin_start=16, margin_end=16, margin_bottom=6)
+        t.set_line_wrap(True)
+        t.set_markup("<big><b>💻 Machine</b></big>\n<small><span alpha='60%'>What is using this computer right "
+                     "now, and which session started it. Pausing freezes a job where it is; Resume carries "
+                     "on from the same point.</span></small>")
+        box.pack_start(t, False, False, 0)
+        tiles = Gtk.Box(spacing=10, margin_start=14, margin_end=14, homogeneous=True)
+        for k in ("cpu", "gpu", "vram", "mem", "temp"):
+            if k in ("gpu", "vram") and not m["gpu"] and (k == "vram" or m["igpu"] is None):
+                continue
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            c.get_style_context().add_class("sb-card")
+            l = Gtk.Label(xalign=0)
+            l.set_markup(self._mach_tile(m, k))
+            self._mach_tiles[k] = l
+            c.pack_start(l, False, False, 0)
+            tiles.pack_start(c, True, True, 0)
+        box.pack_start(tiles, False, False, 0)
+
+        gm = Gtk.Box(spacing=12, margin_start=14, margin_end=14, margin_top=4)
+        gm.get_style_context().add_class("sb-card")
+        sw = Gtk.Switch(active=bool(game), valign=Gtk.Align.CENTER)
+        sw.set_tooltip_text("On: pauses every job your sessions started, and your own services, that is "
+                            "using real resources. Never your games, browser, launchers or the desktop. "
+                            "Off: resumes exactly those.")
+        gl = Gtk.Label(xalign=0)
+        gl.set_line_wrap(True)
+        n = len(machine.game_mode_targets(m))
+        gl.set_markup("<b>🎮 Game mode</b>\n<small>" + (
+            f"On: {len(game)} job{'s' if len(game) != 1 else ''} paused. Turn it off to resume them."
+            if game else (f"Pauses {n} busy job{'s' if n != 1 else ''} started by your sessions or services, "
+                          "and keeps your games, browser and the desktop running." if n else
+                          "Nothing busy to pause just now.")) + "</small>")
+        gm.pack_start(gl, True, True, 0)
+        gm.pack_end(sw, False, False, 0)
+        sw.connect("state-set", lambda _s, on: (self.machine_game(on), False)[1])
+        box.pack_start(gm, False, False, 0)
+
+        head = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_top=8)
+        hl = Gtk.Label(xalign=0)
+        hl.set_markup("<b>Busy now</b>" + ("" if self.machine_adv else
+                      " <small><span alpha='60%'>(small programs hidden)</span></small>"))
+        head.pack_start(hl, True, True, 0)
+        adv = Gtk.CheckButton(label="Show everything, with details")
+        adv.set_active(self.machine_adv)
+        adv.set_tooltip_text("Also list small programs, the desktop and Musterpoint itself, with each "
+                             "program's command and process number.")
+        adv.connect("toggled", lambda b: (setattr(self, "machine_adv", b.get_active()),
+                                          self.ui.__setitem__("machine_adv", b.get_active()), self.save_ui(),
+                                          self.render_machine(fresh=False)))
+        head.pack_end(adv, False, False, 0)
+        box.pack_start(head, False, False, 0)
+        if not shown:
+            e = Gtk.Label(xalign=0, margin_start=16, label="Nothing is busy. Your machine is resting.")
+            e.get_style_context().add_class("sb-dim")
+            box.pack_start(e, False, False, 0)
+        for g in shown:
+            box.pack_start(self._mach_card(g), False, False, 0)
+        box.show_all()
+
+    WHO = {"session": "started by session", "job": "background job", "service": "your service",
+           "app": "your program", "self": "Musterpoint", "system": "desktop"}
+
+    def _mach_tile(self, m, k):
+        g = m["gpu"] or {}
+        if k == "cpu":
+            v, sub = (f"{m['cpu']:.0f}%" if m["cpu"] is not None else "…"), f"{m['cores']} threads"
+        elif k == "gpu":
+            u = g.get("util") if g else m["igpu"]
+            v = f"{u:.0f}%" if u is not None else "?"
+            sub = (g.get("name") or "built-in graphics")[:28] + (f" · {g['power']:.0f} W" if g.get("power") else "")
+        elif k == "vram":
+            v, sub = self._gb(g.get("mem_used", 0)), f"of {self._gb(g.get('mem_total', 0))} graphics memory"
+        elif k == "mem":
+            v, sub = self._gb(m["mem_used"]), f"of {self._gb(m['mem_total'])} memory"
+        else:
+            v = f"{m['temp']:.0f}°C" if m["temp"] else "?"
+            sub = "processor" + (f" · graphics {g['temp']:.0f}°C" if g.get("temp") else "")
+        name = {"cpu": "PROCESSOR", "gpu": "GRAPHICS", "vram": "GRAPHICS MEMORY", "mem": "MEMORY",
+                "temp": "TEMPERATURE"}[k]
+        return (f"<small><span alpha='60%'>{name}</span></small>\n<span size='x-large'><b>{_esc(v)}</b></span>"
+                f"\n<small>{_esc(sub)}</small>")
+
+    def _mach_numbers(self, g):
+        bits = [f"CPU {g['cpu']:.0f}%", self._gb(g["rss"])]
+        if g["gpu"]:
+            bits.append(f"graphics {self._gb(g['gpu'])}")
+        up = time.time() - (time.clock_gettime(time.CLOCK_BOOTTIME) - g["started"] / os.sysconf("SC_CLK_TCK"))
+        bits.append("running " + ago(up).replace(" ago", ""))
+        return "<small>" + _esc(" · ".join(bits)) + "</small>"
+
+    def _mach_card(self, g):
+        from . import machine
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=14, margin_end=14)
+        card.get_style_context().add_class("sb-card")
+        top = Gtk.Box(spacing=8)
+        t = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        who = self.WHO.get(g["kind"], "")
+        if g["kind"] == "job" and g["owner"]:
+            who = ("started by session" if g["how"] == "named in its conversation"
+                   else "probably started by session (same folder)")
+        owner = g["owner_title"] if g["kind"] != "session" else ""
+        t.set_markup(("⏸ " if g["paused"] else "") + f"<b>{_esc(g['title'])}</b>\n<small><span alpha='60%'>"
+                     f"{_esc(who)}{(' “' + _esc(owner[:60]) + '”') if owner else ''}"
+                     f"{' · paused' if g['paused'] else ''}{' · game, never paused by Game mode' if g.get('game') else ''}"
+                     "</span></small>")
+        top.pack_start(t, True, True, 0)
+        if g["kind"] not in ("system", "self"):
+            if g["paused"]:
+                b = self._btn("Resume", "media-playback-start-symbolic",
+                              "Carry on from exactly where it was paused.", lambda k=g["key"]: self.machine_do(k, None))
+            else:
+                b = self._btn("Pause", "media-playback-pause-symbolic",
+                              "Freeze it where it is, to free the processor and graphics card. It keeps its "
+                              "memory, and Resume carries on from the same point.",
+                              lambda g=g: self.machine_do(g["key"], g))
+            b.set_valign(Gtk.Align.CENTER)
+            top.pack_end(b, False, False, 0)
+        if g["owner"] and g["owner"] in self.by_id:
+            s = self._btn("Session", "go-jump-symbolic", "Show the session that started it.",
+                          lambda sid=g["owner"]: self.machine_show_session(sid))
+            s.set_valign(Gtk.Align.CENTER)
+            top.pack_end(s, False, False, 0)
+        card.pack_start(top, False, False, 0)
+        nums = Gtk.Label(xalign=0)
+        nums.set_markup(self._mach_numbers(g))
+        self._mach_nums[g["key"]] = nums
+        card.pack_start(nums, False, False, 0)
+        if self.machine_adv:
+            ex = Gtk.Expander(label=f"{len(g['procs'])} program{'s' if len(g['procs']) != 1 else ''}"
+                              + (f" · {g['unit']}" if g.get("unit") else ""))
+            lst = Gtk.Label(xalign=0, selectable=True)
+            lst.set_line_wrap(True)
+            lst.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            lst.set_markup("<small><tt>" + "\n".join(
+                _esc(f"{p['pid']:>7}  {p['cpu']:5.1f}%  {self._gb(p['rss']):>8}  "
+                     f"{(self._gb(p['gpu']) if p['gpu'] else ''):>7}  {p['cmd'][:140] or p['comm']}")
+                for p in g["procs"][:40]) + "</tt></small>")
+            ex.add(lst)
+            card.pack_start(ex, False, False, 0)
+        return card
+
+    def machine_do(self, key, g):
+        """Pause (g given) or resume one group."""
+        from . import machine
+        ok, msg = machine.pause(g) if g else machine.resume(key)
+        title = g["title"] if g else key.split(":", 1)[-1]
+        self.say(f"  {'⏸' if g and ok else '▶' if ok else '❌'} {title[:50]}: {msg}")
+        self.render_machine()
+
+    def machine_game(self, on):
+        """Game mode on: pause every busy job sessions or services started; off: resume those."""
+        from . import machine
+        held = machine.paused()
+        if on:
+            done = []
+            for g in machine.game_mode_targets(self.machine_sample()):
+                ok, _msg = machine.pause(g)
+                if ok:
+                    done.append(g["key"])
+            held = machine.paused()
+            held["_game"] = sorted(set(held.get("_game") or []) | set(done))
+            machine._save_paused(held)
+            self.say(f"  🎮 Game mode on: {len(done)} job{'s' if len(done) != 1 else ''} paused")
+        else:
+            keys = held.get("_game") or []
+            for k in keys:
+                machine.resume(k)
+            held = machine.paused()
+            held.pop("_game", None)
+            machine._save_paused(held)
+            self.say(f"  🎮 Game mode off: {len(keys)} job{'s' if len(keys) != 1 else ''} resumed")
+        GLib.idle_add(lambda: (self.render_machine(), False)[1])
+
+    def machine_show_session(self, sid):
+        for r in self.nav.get_children():
+            if r.key == "all":
+                self.nav.select_row(r)
+        self.go_to(sid)
 
     # ---- Usage ---------------------------------------------------------------------
 
@@ -2238,6 +2518,7 @@ class Sessions(Gtk.Window):
     def _tick(self):
         """Every 5 s: refresh only who is open (cheap), not the whole index."""
         live = live_sessions()
+        self.update_load()
         key = lambda d: {k: (v["remote"], v["status"]) for k, v in d.items()}
         full = {k: round((context.read(self.by_id[k]["path"]) or {}).get("pct") or 0)
                 for k in live if k in self.by_id}
@@ -2547,7 +2828,7 @@ class Sessions(Gtk.Window):
 
     def _show_results(self):
         """Search results are in the list: show the list, from whichever page you were on."""
-        if self.view_key in ("needs", "today", "usage"):
+        if self.view_key in ("needs", "today", "usage", "machine"):
             for r in self.nav.get_children():
                 if r.key == "all":
                     self.nav.select_row(r)
@@ -2626,7 +2907,7 @@ class Sessions(Gtk.Window):
                                   "</small>")
         self._restyle_hits()
         self.filter.refilter()
-        if self.view_key in ("needs", "today", "usage"):
+        if self.view_key in ("needs", "today", "usage", "machine"):
             for r in self.nav.get_children():
                 if r.key == "all":
                     self.nav.select_row(r)

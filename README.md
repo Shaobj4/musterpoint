@@ -32,6 +32,8 @@ other company whose tools it works with.</i></p>
   the parts of a long piece of work stay together as one family in the list.
 - ⏳ **Answer from one place.** Every question your sessions are waiting on, in one page; answer it there,
   or say "I did it" and let the session check.
+- 💻 **See what each session is doing to your computer.** Processor, graphics card and memory per
+  session, even for background jobs it started, and a Game mode that pauses them all for you.
 - ⏸ **Stop for the day, carry on tomorrow.** Pause every session cleanly, restart if you like, and reopen
   the lot with one click.
 - 📱 **From your phone too**, over your own private network, with a passcode.
@@ -75,6 +77,8 @@ The tools Musterpoint can't type into yet are read from their own files, so noth
   files it made.
 - **Summaries by a local model** on your own computer (optional): what each session is about, what got
   done, what is left, what is waiting on you. **Today**: a short daily digest.
+- **Machine**: what is using your processor, graphics card and memory, grouped by the session that
+  started it, with Pause, Resume and a **Game mode** that frees the computer for a game.
 - **Usage**: tokens per day and per session, counted from your own files. **Context meter**: how full
   a Claude session is.
 

@@ -141,6 +141,7 @@ popover, popover.background, menu, .menu, .context-menu {{ background-color: {bg
 tooltip, tooltip.background, tooltip.background.csd {{ background: {fg}; color: {bg};
     border: 1px solid {border}; border-radius: 6px; box-shadow: none; text-shadow: none; opacity: 1; }}
 tooltip decoration {{ background: transparent; box-shadow: none; }}
+.sb-load.sb-hot, .sb-load.sb-hot label {{ color: {red}; }}
 tooltip *, tooltip label {{ color: {bg}; background: transparent; text-shadow: none; opacity: 1; }}
 menuitem, modelbutton {{ color: {fg}; text-shadow: none; }}
 menuitem:hover, modelbutton:hover {{ background-color: {accent}; color: {sel}; }}

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0: the Machine page
+
+- **See what is using your computer, and which session started it.** A slim line in the top bar shows the
+  processor, graphics card and temperature (it turns red when the machine is hot); click it, or Machine
+  in the sidebar, for the whole picture: processor, graphics card and its memory, memory, temperature,
+  and every busy program grouped by what started it. A session's own programs show under the session;
+  background jobs a session started (for example with systemd-run) are matched to it by name in its
+  conversation, or by folder; the rest are your programs, your services and the desktop.
+- **Pause and Resume** any job: it freezes where it is and carries on from the same point.
+- **Game mode**: one switch pauses every busy job your sessions or services started, and keeps your games,
+  launchers, browser and the desktop running; turn it off to resume exactly those. (A paused job keeps its
+  memory, including graphics memory.)
+- "Show everything, with details" lists every program with its command and process number.
+
 ## 0.10.2
 
 - **Choose the model and effort for part 2 of a handover.** The Hand over window has "Part 2 runs on
