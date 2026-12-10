@@ -36,11 +36,27 @@ AGENTS = ("claude", "codex", "opencode", "goose", "qwen", "crush", "aider")
 # Jobs and services for playing games are yours: Game mode never pauses them
 GAMES = re.compile(r"steam|heroic|lutris|gamescope|retroarch|sunshine|moonlight|es-de|emulationstation|"
                    r"pcsx2|rpcs3|dolphin|ppsspp|duckstation|yuzu|ryujinx|bottles|game", re.I)
-DESKTOP = re.compile(r"^(session-\d+\.scope|init\.scope|dbus.*|pipewire.*|wireplumber.*|xdg-.*|gvfs.*|"
-                     r"at-spi.*|gnome-.*|evolution.*|gpg-agent.*|tracker.*|filter-chain.*|obex.*|"
-                     r"cinnamon.*|org\.gnome\..*|plasma.*|kde.*)$")
+DESKTOP = re.compile(r"^(session-\d+\.scope|init\.scope|dbus.*|pipewire.*|wireplumber.*|pulseaudio.*|xdg-.*|"
+                     r"gvfs.*|at-spi.*|gnome-.*|gsd-.*|csd-.*|org\.gnome\..*|org\.freedesktop\..*|evolution.*|"
+                     r"gpg-agent.*|ssh-agent.*|tracker.*|filter-chain.*|obex.*|cinnamon.*|muffin.*|nemo.*|"
+                     r"plasma.*|kde.*|kwin.*|ksmserver.*|xfce.*|xfwm.*|xfdesktop.*|mate-.*|marco.*|caja.*|"
+                     r"lxqt.*|lxsession.*|budgie.*|plank.*|polkit.*|ibus.*|fcitx.*|blueman.*|nm-applet.*|"
+                     r"systemd-.*|app-gnome-.*|app-cinnamon-.*|app-mate-.*|app-xfce.*|grub.*)$")
 _units = {}                       # unit name -> its systemctl details (they don't change while it runs)
 _owners = {}                      # unit name -> (session id, how) or None
+
+
+def _boot():
+    return _read("/proc/sys/kernel/random/boot_id").strip()
+
+
+def _alive(pid, start):
+    """Is this still the same program (a number can be given to a new program once one ends)?"""
+    st = _read(f"/proc/{pid}/stat")
+    try:
+        return int(st[st.rindex(")") + 2:].split()[19]) == start
+    except (ValueError, IndexError):
+        return False
 
 
 class Sampler:
@@ -48,7 +64,7 @@ class Sampler:
 
     def __init__(self):
         self.cpu = None           # (busy, total) ticks of the whole processor
-        self.procs = {}           # pid -> process ticks
+        self.procs = {}           # (pid, start time) -> process ticks
         self.at = 0.0
 
 
@@ -106,10 +122,18 @@ def _nvidia():
                            capture_output=True, text=True, timeout=4)
         if r.returncode:
             return None, {}
-        p = [x.strip() for x in r.stdout.splitlines()[0].split(",")]
         num = lambda x: float(x) if re.match(r"^[\d.]+$", x) else None
-        gpu = {"name": p[0], "util": num(p[1]), "mem_used": (num(p[2]) or 0) * 2**20,
-               "mem_total": (num(p[3]) or 0) * 2**20, "temp": num(p[4]), "power": num(p[5])}
+        rows = [[x.strip() for x in l.split(",")] for l in r.stdout.splitlines() if l.count(",") >= 5]
+        if not rows:
+            return None, {}
+        util = [num(p[1]) for p in rows if num(p[1]) is not None]
+        temps = [num(p[4]) for p in rows if num(p[4]) is not None]
+        power = [num(p[5]) for p in rows if num(p[5]) is not None]
+        gpu = {"name": rows[0][0] + (f" ×{len(rows)}" if len(rows) > 1 else ""),
+               "util": max(util) if util else None,
+               "mem_used": sum((num(p[2]) or 0) for p in rows) * 2**20,
+               "mem_total": sum((num(p[3]) or 0) for p in rows) * 2**20,
+               "temp": max(temps) if temps else None, "power": sum(power) if power else None}
         t = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=4).stdout
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
         return None, {}
@@ -155,17 +179,25 @@ def unit_info(unit):
     return _units[unit]
 
 
-def _frozen(unit):
+def _frozen_units(units):
+    """Which of these services are frozen, asked of systemd in one go."""
+    if not units:
+        return set()
     try:
-        r = subprocess.run(["systemctl", "--user", "show", unit, "-p", "FreezerState", "--value"],
+        r = subprocess.run(["systemctl", "--user", "show", "-p", "Id,FreezerState", *sorted(units)],
                            capture_output=True, text=True, timeout=4)
-        return r.stdout.strip() == "frozen"
     except (OSError, subprocess.SubprocessError):
-        return False
+        return set()
+    out = set()
+    for block in r.stdout.split("\n\n"):
+        d = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if d.get("FreezerState") == "frozen" and d.get("Id"):
+            out.add(d["Id"])
+    return out
 
 
 def owner_of_job(unit, info, sessions):
-    """(session id, how) for a background job, or None. How: "named in its conversation" when the
+    """(session id, how) for a background job, or None. How: "started it (its own command)" when the
     job's name or script is in a session's own commands, else "same folder"."""
     if unit in _owners:
         return _owners[unit]
@@ -176,21 +208,12 @@ def owner_of_job(unit, info, sessions):
         script = m[1]
     found = None
     since = time.time() - 3 * 86400
-    needles = [n.encode() for n in (f"unit={name}", f"unit {name}", f"unit={unit}") if n]
-    if script:
-        needles.append(os.path.basename(script).encode())
+    unit_re = re.compile(r"(?:--unit[= ]|-u )['\"]?" + re.escape(name) + r"(?:\.service)?['\"]?(?:\s|$)")
     for s in sorted(sessions, key=lambda x: -x.get("mtime", 0)):
         if s.get("mtime", 0) < since or not s.get("path", "").endswith(".jsonl"):
             continue
-        try:
-            size = os.path.getsize(s["path"])
-            with open(s["path"], "rb") as fh:
-                fh.seek(max(0, size - 6 * 2**20))
-                tail = fh.read()
-        except OSError:
-            continue
-        if any(n in tail for n in needles[:3]) or (script and needles[-1] in tail and b"systemd-run" in tail):
-            found = (s["id"], "named in its conversation")
+        if any(started_job(cmd, unit_re, script) for cmd in _commands(s["path"])):
+            found = (s["id"], "started it (its own command)")
             break
     if not found:
         wd = info.get("WorkingDirectory", "")
@@ -199,6 +222,41 @@ def owner_of_job(unit, info, sessions):
             found = (max(same, key=lambda x: x.get("mtime", 0))["id"], "same folder")
     _owners[unit] = found
     return found
+
+
+def _commands(path):
+    """The shell commands a session ran, newest last (from the end of its conversation)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 6 * 2**20))
+            tail = fh.read()
+    except OSError:
+        return []
+    out = []
+    for raw in tail.splitlines():
+        if b"systemd-run" not in raw or b"tool_use" not in raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        for c in ((e.get("message") or {}).get("content") or []) if isinstance(e, dict) else []:
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                cmd = (c.get("input") or {}).get("command")
+                if isinstance(cmd, str) and "systemd-run" in cmd:
+                    out.append(cmd)
+    return out
+
+
+def started_job(cmd, unit_re, script):
+    """Does this one command start that job: a systemd-run naming its unit, or running its script?"""
+    for part in re.split(r"&&|;|\|\||\n", cmd):
+        if "systemd-run" not in part:
+            continue
+        if unit_re.search(part + " ") or (script and script in part):
+            return True
+    return False
 
 
 def paused():
@@ -227,11 +285,11 @@ def sample(sampler, live, sessions):
     gpu, gmem = _nvidia()
     cores = os.cpu_count() or 1
     for pid, p in procs.items():
-        prev = sampler.procs.get(pid)
+        prev = sampler.procs.get((pid, p["start"]))
         p["cpu"] = (100.0 * (p["ticks"] - prev) / TICK / gap) if gap and prev is not None and p["ticks"] >= prev else 0.0
         p["gpu"] = gmem.get(pid, 0)
     sampler.cpu, sampler.at = (busy, total), now
-    sampler.procs = {pid: p["ticks"] for pid, p in procs.items()}
+    sampler.procs = {(pid, p["start"]): p["ticks"] for pid, p in procs.items()}
 
     by_sess = {v["pid"]: sid for sid, v in live.items() if v.get("pid")}
     titles = {s["id"]: s["title"] for s in sessions}
@@ -268,15 +326,22 @@ def sample(sampler, live, sessions):
             key, kind = "app:" + p["unit"], "app"
         g = groups.setdefault(key, {"key": key, "kind": kind, "procs": [], "cpu": 0.0, "rss": 0, "gpu": 0,
                                     "work_cpu": 0.0, "work_rss": 0, "work_gpu": 0})
+        p["root"] = kind == "session" and pid in by_sess
+        p["game"] = bool(GAMES.search(p["comm"] + " " + os.path.basename(p["cmd"].split(" ", 1)[0])))
         g["procs"].append(dict(p, pid=pid))
         g["cpu"] += p["cpu"]
         g["rss"] += p["rss"]
         g["gpu"] += p["gpu"]
-        if not (kind == "session" and pid in by_sess):  # what it runs, not the session program itself
+        if not p["root"] and not p["game"]:           # what it runs: not the session itself, not a game
             g["work_cpu"] += p["cpu"]
             g["work_rss"] += p["rss"]
             g["work_gpu"] += p["gpu"]
 
+    here = {k.split(":", 1)[1] for k in groups if k.startswith("unit:")}
+    for u in [u for u in _units if u not in here]:
+        _units.pop(u, None)
+        _owners.pop(u, None)
+    frozen = _frozen_units(here)
     out = []
     for key, g in groups.items():
         g["procs"].sort(key=lambda p: (-p["cpu"], -p["rss"]))
@@ -294,7 +359,7 @@ def sample(sampler, live, sessions):
             g["unit"] = unit
             desc = info.get("Description", "")
             g["title"] = (desc if desc and not desc.startswith("/") else unit.rsplit(".", 1)[0])[:90]
-            g["paused"] = g["paused"] or _frozen(unit)
+            g["paused"] = g["paused"] or unit in frozen
             g["game"] = bool(GAMES.search(unit + " " + desc))
             if g["kind"] == "job":
                 o = owner_of_job(unit, info, sessions)
@@ -310,7 +375,7 @@ def sample(sampler, live, sessions):
         g["owner_title"] = titles.get(g["owner"], "") if g["owner"] else ""
         g.setdefault("game", False)
         g["heavy"] = g["work_cpu"] >= HEAVY_CPU or g["work_rss"] >= HEAVY_RSS or g["work_gpu"] >= HEAVY_GPU
-        g["started"] = top["start"]
+        g["started"] = min(p["start"] for p in g["procs"])
         out.append(g)
     out.sort(key=lambda g: (-(g["gpu"] / 2**20 + g["cpu"] * 20 + g["rss"] / 2**24)))
     used, mtotal = _mem()
@@ -338,54 +403,82 @@ def _igpu():
     return None
 
 
+def _ctl(*args):
+    """systemctl --user, never left hanging."""
+    try:
+        r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=10)
+        return r.returncode == 0, (r.stderr or r.stdout).strip()[:200]
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)[:200]
+
+
 def pause(g):
-    """Freeze one group. Returns (ok, message)."""
+    """Freeze one group (the session program itself and games are never frozen). Returns (ok, message)."""
     held = paused()
     if g["kind"] in ("system", "self"):
         return False, "the desktop and Musterpoint itself are never paused"
-    if g["kind"] in ("job", "service", "app") and g.get("unit"):
-        r = subprocess.run(["systemctl", "--user", "freeze", g["unit"]], capture_output=True, text=True)
-        if r.returncode == 0:
-            held[g["key"]] = {"how": "freeze", "unit": g["unit"], "title": g["title"], "at": time.time()}
-            _save_paused(held)
+    if g["kind"] in ("job", "service", "app") and g.get("unit") and not any(p.get("game") for p in g["procs"]):
+        ok, why = _ctl("freeze", g["unit"])
+        if ok:
+            held[g["key"]] = {"how": "freeze", "unit": g["unit"], "title": g["title"], "at": time.time(),
+                              "boot": _boot()}
+            try:
+                _save_paused(held)
+            except OSError as e:
+                _ctl("thaw", g["unit"])               # no record, no pause: never leave it stuck
+                return False, f"couldn't note the pause, so it was undone ({e})"
             return True, "paused"
-    # a session's own programs (never the session itself), or when freezing isn't possible
-    pids = [p["pid"] for p in g["procs"] if p["comm"] not in AGENTS]
+    # a session's own programs (never the session itself, never a game), or when freezing isn't possible
     done = []
-    for pid in pids:
+    for p in g["procs"]:
+        if p.get("root") or p.get("game") or p["comm"] in AGENTS or not _alive(p["pid"], p["start"]):
+            continue
         try:
-            os.kill(pid, signal.SIGSTOP)
-            done.append(pid)
+            os.kill(p["pid"], signal.SIGSTOP)
+            done.append([p["pid"], p["start"]])
         except OSError:
             pass
     if not done:
         return False, "nothing it runs can be paused (the session itself is waiting, not working)"
-    held[g["key"]] = {"how": "stop", "pids": done, "title": g["title"], "at": time.time()}
-    _save_paused(held)
+    held[g["key"]] = {"how": "stop", "pids": done, "title": g["title"], "at": time.time(), "boot": _boot()}
+    try:
+        _save_paused(held)
+    except OSError as e:
+        for pid, start in done:                       # no record, no pause
+            if _alive(pid, start):
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except OSError:
+                    pass
+        return False, f"couldn't note the pause, so it was undone ({e})"
     return True, f"paused {len(done)} program{'s' if len(done) != 1 else ''}"
 
 
 def resume(key):
-    """Unfreeze a group paused by pause(). Returns (ok, message)."""
+    """Unfreeze a group paused by pause(). The note is kept if it can't be resumed. Returns (ok, message)."""
     held = paused()
-    h = held.pop(key, None)
+    h = held.get(key)
     if not h:
         if key.startswith("unit:"):             # frozen some other way: thaw it anyway
-            r = subprocess.run(["systemctl", "--user", "thaw", key[5:]], capture_output=True, text=True)
-            return r.returncode == 0, "resumed" if r.returncode == 0 else r.stderr.strip()[:200]
+            ok, why = _ctl("thaw", key[5:])
+            return ok, "resumed" if ok else why
         return False, "it wasn't paused here"
-    if h["how"] == "freeze":
-        r = subprocess.run(["systemctl", "--user", "thaw", h["unit"]], capture_output=True, text=True)
-        ok = r.returncode == 0
+    if h.get("boot") and h["boot"] != _boot():
+        ok, why = True, "the computer has restarted since, so it was already running again"
+    elif h["how"] == "freeze":
+        ok, why = _ctl("thaw", h["unit"])
     else:
-        ok = True
-        for pid in h["pids"]:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except OSError:
-                pass                              # it has ended meanwhile
-    _save_paused(held)
-    return ok, "resumed" if ok else "couldn't be resumed"
+        ok, why = True, ""
+        for pid, start in h["pids"]:
+            if _alive(pid, start):                # never a new program that got the same number
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except OSError as e:
+                    ok, why = False, str(e)
+    if ok:
+        held.pop(key, None)
+        _save_paused(held)
+    return ok, ("resumed" if ok and not why else why or "couldn't be resumed")
 
 
 def game_mode_targets(snap):

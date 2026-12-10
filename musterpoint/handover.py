@@ -393,7 +393,8 @@ def part_name(title):
     return f"{m[1]} (part {int(m[2]) + 1})" if m else f"{title[:100]} (part 2)"
 
 
-def go_on(s, path, extra="", start_session=None, mine=False, remote=None, model=None, effort=None):
+def go_on(s, path, extra="", start_session=None, mine=False, remote=None, model=None, effort=None,
+          ultracode=False):
     """Open the next part. mine: you picked the file yourself, so it needn't have our
     headings. remote: show it in the Claude app (None: your setting). Returns (ok, message)."""
     done, why = (not usable(path), usable(path)) if mine else ready(path)
@@ -409,6 +410,8 @@ def go_on(s, path, extra="", start_session=None, mine=False, remote=None, model=
         o["model"] = model
     if effort:
         o["effort"] = effort
+    if ultracode:                                     # many agents at once, from its first message
+        o["ultracode"] = True
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
                     f"earlier conversation is in {s['path']}: search it whenever a detail is "
                     "missing or unclear. Tell me in a few lines where things stand and what "

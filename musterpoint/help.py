@@ -91,6 +91,8 @@ HELP = {
     "Part 2 runs on": "Choose a different model or effort for part 2, for example Opus instead of Fable to "
         "use less of your allowance. The fresh sessions that write or check the handover use it too. Leave "
         "it on \"the same\" to carry on exactly as before.",
+    "UltraCode": "Part 2 starts in UltraCode: Claude can run many agents at once to be thorough. It uses "
+        "much more of your allowance, so keep it for big, important work.",
     "Show part 2 in the Claude app (Remote Control)": "Part 2 opens with Remote Control on, so you can follow "
         "and answer it on your phone or in the Claude app as well as here.",
 }

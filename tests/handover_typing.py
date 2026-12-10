@@ -75,6 +75,10 @@ assert e3 == "" and a3[a3.index("--model") + 1] == "opus" and a3[a3.index("--eff
 got.clear()
 h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1], model="", effort="")
 assert got[0]["model"] == "claude-opus-5-5" and got[0]["effort"] == "high", "the same as before"
+got.clear()
+h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1], ultracode=True)
+a4, e4 = core.build_command(dict(got[0], cwd=o["cwd"]))
+assert e4 == "" and a4[-1].startswith("ultracode "), a4[-1][:40]
 # too full to write: a fresh session gets the conversation as text, privately, and the file to write
 got.clear()
 f3 = h.new_file(s)

@@ -1,6 +1,6 @@
 """The Machine page: what each session is using, pause and resume, Game mode (10 Dec, Paul:
 "I want the GPU back for myself ... see what spawned each one")."""
-import json, os, subprocess, sys, time, traceback
+import json, os, re, subprocess, sys, time, traceback
 
 H = os.environ["HOME"]
 assert H == os.environ["SB_TEST_HOME"]
@@ -12,17 +12,20 @@ from musterpoint import core, machine
 # a pretend session: a program called "claude" whose child keeps the processor busy
 bindir = os.path.join(H, "fakeagent")
 os.makedirs(bindir, exist_ok=True)
-os.symlink(sys.executable, os.path.join(bindir, "claude"))
-agent = subprocess.Popen([os.path.join(bindir, "claude"), "-c",
+# (named "node", as Claude Code often is: the session program must be known by its number, not its name)
+os.symlink(sys.executable, os.path.join(bindir, "node"))
+os.symlink(sys.executable, os.path.join(bindir, "retroarch"))
+agent = subprocess.Popen([os.path.join(bindir, "node"), "-c",
                           "import subprocess,time\n"
                           "c=subprocess.Popen(['" + sys.executable + "','-c','while True: pass'])\n"
-                          "print(c.pid,flush=True)\ntime.sleep(120)"], stdout=subprocess.PIPE, text=True)
-child = int(agent.stdout.readline())
+                          "d=subprocess.Popen(['" + os.path.join(bindir, "retroarch") + "','-c','while True: pass'])\n"
+                          "print(c.pid,d.pid,flush=True)\ntime.sleep(120)"], stdout=subprocess.PIPE, text=True)
+child, game = map(int, agent.stdout.readline().split())
 
 
 def bye(code):
     """Never leave the busy test programs running, whatever happens."""
-    for p in (child, agent.pid):
+    for p in (child, game, agent.pid):
         try:
             os.kill(p, 9)
         except OSError:
@@ -57,10 +60,31 @@ try:
     ok, msg = machine.pause(grp)
     time.sleep(0.3)
     assert ok and state(child) == "T" and state(agent.pid) != "T", (msg, "the session itself keeps going")
+    assert state(game) != "T", "a game a session started is never paused"
     assert ("session:" + sid) in machine.paused()
     ok, _ = machine.resume("session:" + sid)
     time.sleep(0.3)
     assert ok and state(child) != "T" and ("session:" + sid) not in machine.paused()
+    # a number given to a new program is never signalled; a failed note undoes the pause
+    start = next(p["start"] for p in grp["procs"] if p["pid"] == child)
+    assert machine._alive(child, start) and not machine._alive(child, start + 1)
+    real_save = machine._save_paused
+
+    def broken(_d):
+        raise OSError("disk full")
+    machine._save_paused = broken
+    ok, msg = machine.pause(grp)
+    machine._save_paused = real_save
+    time.sleep(0.2)
+    assert not ok and "undone" in msg and state(child) != "T", msg
+    # a resume that fails keeps its note, so Resume can be pressed again
+    real_save({"unit:x.service": {"how": "freeze", "unit": "x.service", "title": "x", "at": 0, "boot": machine._boot()}})
+    real_ctl = machine._ctl
+    machine._ctl = lambda *a: (False, "bus not reachable")
+    ok, why = machine.resume("unit:x.service")
+    machine._ctl = real_ctl
+    assert not ok and "unit:x.service" in machine.paused() and "bus" in why
+    real_save({})
     # a background job is matched to the session whose own commands started it, else by folder
     s1 = ss[1]
     with open(s1["path"], "a") as fh:
@@ -69,7 +93,10 @@ try:
     os.utime(s1["path"])
     s1["mtime"] = time.time()
     o = machine.owner_of_job("nightjob.service", {"Description": "python3 /x/digest.py", "WorkingDirectory": "/nowhere"}, ss)
-    assert o == (s1["id"], "named in its conversation"), o
+    assert o == (s1["id"], "started it (its own command)"), o
+    # only an actual systemd-run command counts, not a conversation that merely mentions the name
+    assert machine.started_job("cd /x && systemd-run --user --unit=nightjob python3 a.py", re.compile(r"(?:--unit[= ])nightjob(?:\s|$)"), "")
+    assert not machine.started_job("echo unit=nightjob; systemctl status nightjob", re.compile(r"(?:--unit[= ])nightjob(?:\s|$)"), "")
     o = machine.owner_of_job("other.service", {"Description": "x", "WorkingDirectory": ss[2]["cwd"]}, ss)
     assert o and o[1] == "same folder", o
     assert machine.owner_of_job("lonely.service", {"Description": "x", "WorkingDirectory": "/none"}, ss) is None
@@ -86,7 +113,7 @@ try:
             time.sleep(0.01)
 
     def a():
-        w.update_load()
+        w.update_load(wait=True)
         assert w.load_btn.get_label().startswith("CPU "), w.load_btn.get_label()
         w.go_machine()
         pump()
@@ -102,15 +129,16 @@ try:
         walk(w.machine_box)
         joined = " ".join(texts)
         assert ss[0]["title"] in joined and "Game mode" in joined and "PROCESSOR" in joined, joined[:500]
-        w.machine_game(True)
+        w.machine_game(True, wait=True)
         pump(0.5)
         assert state(child) == "T", "Game mode paused the busy job"
+        assert state(game) != "T" and state(agent.pid) != "T", "never the game, never the session itself"
         assert "session:" + sid in machine.paused()["_game"]
-        w.machine_game(False)
+        w.machine_game(False, wait=True)
         pump(0.5)
         assert state(child) != "T" and not machine.paused().get("_game")
         w.ui["show_load"] = False
-        w.update_load()
+        w.update_load(wait=True)
         assert not w.load_btn.get_visible(), "the top bar's line can be switched off"
         print("ALL PASSED")
         bye(0)

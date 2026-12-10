@@ -13,6 +13,14 @@
   launchers, browser and the desktop running; turn it off to resume exactly those. (A paused job keeps its
   memory, including graphics memory.)
 - "Show everything, with details" lists every program with its command and process number.
+- **UltraCode for part 2**: a tick box beside "Part 2 runs on" in the Hand over window.
+- Reviewed by Kimi (through OpenCode); all 13 findings fixed and tested: the session program itself and
+  games a session started are never paused (known by process number, whatever their name); readings
+  and actions run in the background, so a slow graphics driver can't freeze the window; a button always
+  acts on the newest reading; a pause that can't be noted is undone, and a resume that fails keeps its
+  note; a process number given to a new program is never signalled; the whole desktop is protected on
+  GNOME, Cinnamon, KDE, Xfce and MATE; a job counts as a session's only when that session's own
+  systemd-run command started it; every graphics card is counted.
 
 ## 0.10.2
 

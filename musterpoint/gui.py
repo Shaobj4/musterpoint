@@ -972,10 +972,8 @@ class Sessions(Gtk.Window):
         """A fresh reading (the sampler compares it with the last one for the busy numbers)."""
         from . import machine
         if not hasattr(self, "_sampler"):
-            self._sampler = machine.Sampler()
-            machine.sample(self._sampler, self.live, self.sessions)
-            time.sleep(0.3)
-        self._mach = machine.sample(self._sampler, self.live, self.sessions)
+            self._sampler = machine.Sampler()       # the first reading has no busy numbers yet
+        self._mach = machine.sample(self._sampler, dict(self.live), list(self.sessions))
         return self._mach
 
     @staticmethod
@@ -993,29 +991,54 @@ class Sessions(Gtk.Window):
             parts.append(f"{m['temp']:.0f}°C")
         return " · ".join(parts)
 
-    def update_load(self):
-        """Every few seconds: the top bar's load line (and the Machine page, when it is shown)."""
+    def update_load(self, wait=False):
+        """Every few seconds: read the machine in the background (a slow graphics driver must never
+        freeze the window), then show it in the top bar and, when it is shown, the Machine page."""
         btn = getattr(self, "load_btn", None)
-        if not btn or not self.ui.get("show_load", True):
-            if btn:
-                btn.hide()
+        if not btn:
             return
+        show = self.ui.get("show_load", True)
+        page = self.view_key == "machine" and self.pages.get_visible_child_name() == "machine"
+        if not show:
+            btn.hide()
+            if not page:
+                return
+        if wait:
+            self._load_done(self._safe_sample())
+            return
+        if getattr(self, "_sampling", False):
+            return                                    # one reading at a time
+        self._sampling = True
+
+        def work():
+            m = self._safe_sample()
+            GLib.idle_add(lambda: (self._load_done(m), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _safe_sample(self):
         try:
-            m = self.machine_sample()
+            return self.machine_sample()
         except Exception as e:                        # a missing tool must never stop the window
+            return e
+
+    def _load_done(self, m):
+        self._sampling = False
+        btn = self.load_btn
+        if isinstance(m, Exception):
             btn.set_label("load: ?")
-            btn.set_tooltip_text(f"Couldn't read the machine's load: {e}")
+            btn.set_tooltip_text(f"Couldn't read the machine's load: {m}")
             return
-        btn.set_label(self.load_text(m))
-        hot = (m["temp"] or 0) >= 90 or (m["gpu"] and (m["gpu"]["util"] or 0) >= 80)
-        ctx = btn.get_style_context()
-        (ctx.add_class if hot else ctx.remove_class)("sb-hot")
-        top = [g for g in m["groups"] if g["kind"] not in ("system",)][:3]
-        btn.set_tooltip_text("Busiest now:\n" + "\n".join(
-            f"• {g['title'][:50]}: CPU {g['cpu']:.0f}%, {self._gb(g['rss'])}"
-            + (f", graphics {self._gb(g['gpu'])}" if g["gpu"] else "") for g in top)
-            + "\n\nClick for the Machine page: what each session is using, pause, Game mode.")
-        btn.show()
+        if self.ui.get("show_load", True):
+            btn.set_label(self.load_text(m))
+            hot = (m["temp"] or 0) >= 90 or bool(m["gpu"] and (m["gpu"]["util"] or 0) >= 80)
+            ctx = btn.get_style_context()
+            (ctx.add_class if hot else ctx.remove_class)("sb-hot")
+            top = [g for g in m["groups"] if g["kind"] not in ("system",)][:3]
+            btn.set_tooltip_text("Busiest now:\n" + "\n".join(
+                f"• {g['title'][:50]}: CPU {g['cpu']:.0f}%, {self._gb(g['rss'])}"
+                + (f", graphics {self._gb(g['gpu'])}" if g["gpu"] else "") for g in top)
+                + "\n\nClick for the Machine page: what each session is using, pause, Game mode.")
+            btn.show()
         if self.view_key == "machine" and self.pages.get_visible_child_name() == "machine":
             self.render_machine(fresh=False)
 
@@ -1026,7 +1049,13 @@ class Sessions(Gtk.Window):
 
     def render_machine(self, fresh=True):
         from . import machine
-        m = self.machine_sample() if fresh or not getattr(self, "_mach", None) else self._mach
+        if not getattr(self, "_mach", None):
+            self.update_load(wait=True)               # the very first reading
+            if not getattr(self, "_mach", None):
+                return
+        elif fresh:
+            self.update_load()                        # newer numbers follow in a moment
+        m = self._mach
         held = machine.paused()
         game = held.get("_game") or []
         shown = [g for g in m["groups"] if self.machine_adv or g["paused"] or g["heavy"]
@@ -1143,7 +1172,7 @@ class Sessions(Gtk.Window):
         t = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         who = self.WHO.get(g["kind"], "")
         if g["kind"] == "job" and g["owner"]:
-            who = ("started by session" if g["how"] == "named in its conversation"
+            who = ("started by session" if g["how"].startswith("started it")
                    else "probably started by session (same folder)")
         owner = g["owner_title"] if g["kind"] != "session" else ""
         t.set_markup(("⏸ " if g["paused"] else "") + f"<b>{_esc(g['title'])}</b>\n<small><span alpha='60%'>"
@@ -1187,36 +1216,64 @@ class Sessions(Gtk.Window):
         return card
 
     def machine_do(self, key, g):
-        """Pause (g given) or resume one group."""
+        """Pause (g given) or resume one group, using the newest reading of what it runs."""
         from . import machine
-        ok, msg = machine.pause(g) if g else machine.resume(key)
         title = g["title"] if g else key.split(":", 1)[-1]
-        self.say(f"  {'⏸' if g and ok else '▶' if ok else '❌'} {title[:50]}: {msg}")
-        self.render_machine()
 
-    def machine_game(self, on):
-        """Game mode on: pause every busy job sessions or services started; off: resume those."""
+        def work():
+            try:
+                if g:
+                    now = next((x for x in self.machine_sample()["groups"] if x["key"] == key), None)
+                    ok, msg = machine.pause(now) if now else (False, "it has finished")
+                else:
+                    ok, msg = machine.resume(key)
+            except Exception as e:
+                ok, msg = False, str(e)
+            GLib.idle_add(lambda: (self.say(f"  {'⏸' if g and ok else '▶' if ok else '❌'} {title[:50]}: {msg}"),
+                                   self._mach_redraw(), False)[2])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mach_redraw(self):
+        self._mach_sig = None
+        self.update_load()
+
+    def machine_game(self, on, wait=False):
+        """Game mode on: pause every busy job sessions or services started; off: resume those.
+        A job that can't be resumed stays on the list, and you're told."""
         from . import machine
-        held = machine.paused()
-        if on:
-            done = []
-            for g in machine.game_mode_targets(self.machine_sample()):
-                ok, _msg = machine.pause(g)
-                if ok:
-                    done.append(g["key"])
+
+        def work():
             held = machine.paused()
-            held["_game"] = sorted(set(held.get("_game") or []) | set(done))
-            machine._save_paused(held)
-            self.say(f"  🎮 Game mode on: {len(done)} job{'s' if len(done) != 1 else ''} paused")
+            if on:
+                done = []
+                for g in machine.game_mode_targets(self.machine_sample()):
+                    ok, _msg = machine.pause(g)
+                    if ok:
+                        done.append(g["key"])
+                held = machine.paused()
+                held["_game"] = sorted(set(held.get("_game") or []) | set(done))
+                machine._save_paused(held)
+                msg = f"  🎮 Game mode on: {len(done)} job{'s' if len(done) != 1 else ''} paused"
+            else:
+                keys, stuck = held.get("_game") or [], []
+                for k in keys:
+                    ok, why = machine.resume(k)
+                    if not ok and k in machine.paused():
+                        stuck.append(f"{k.split(':', 1)[-1]} ({why})")
+                held = machine.paused()
+                left = [k for k in keys if k in held]
+                if left:
+                    held["_game"] = left
+                else:
+                    held.pop("_game", None)
+                machine._save_paused(held)
+                msg = (f"  🎮 Game mode off: {len(keys) - len(left)} of {len(keys)} resumed"
+                       + (f"; still paused: {', '.join(stuck)}" if stuck else ""))
+            GLib.idle_add(lambda: (self.say(msg), self._mach_redraw(), False)[2])
+        if wait:
+            work()
         else:
-            keys = held.get("_game") or []
-            for k in keys:
-                machine.resume(k)
-            held = machine.paused()
-            held.pop("_game", None)
-            machine._save_paused(held)
-            self.say(f"  🎮 Game mode off: {len(keys)} job{'s' if len(keys) != 1 else ''} resumed")
-        GLib.idle_add(lambda: (self.render_machine(), False)[1])
+            threading.Thread(target=work, daemon=True).start()
 
     def machine_show_session(self, sid):
         for r in self.nav.get_children():
@@ -3790,6 +3847,9 @@ class Sessions(Gtk.Window):
             eff.append(e, e)
         eff.set_active_id("")
         mrow.add(eff)
+        ultra = Gtk.CheckButton(label="UltraCode")
+        ultra.set_tooltip_text(helptext.tip("UltraCode"))
+        mrow.add(ultra)
         for w in (mod, eff):
             w.set_tooltip_text(helptext.tip("Part 2 runs on"))
         box.add(mrow)
@@ -3822,7 +3882,7 @@ class Sessions(Gtk.Window):
         out = {"file": fc.get_filename() or "" if two.get_active() else "",
                "check": chk.get_active() and one.get_active(), "rescue": three.get_active(),
                "remote": rc.get_active(), "model": mod.get_active_id() or "",
-               "effort": eff.get_active_id() or "",
+               "effort": eff.get_active_id() or "", "ultracode": ultra.get_active(),
                "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 20000)}
         d.destroy()
         return out if ok else None
@@ -3861,20 +3921,20 @@ class Sessions(Gtk.Window):
             return
         if a["file"]:
             self.continue_from(s, a["file"], a["notes"], remote=a.get("remote"),
-                               model=a.get("model"), effort=a.get("effort"))
+                               model=a.get("model"), effort=a.get("effort"), ultracode=a.get("ultracode"))
             return
         path = handover.new_file(s)
         if a.get("rescue"):
             update_state(lambda st: st["handovers"].__setitem__(
                 s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "rescue",
                           "check": False, "notes": a["notes"], "remote": a.get("remote"),
-                          "model": a.get("model"), "effort": a.get("effort")}))
+                          "model": a.get("model"), "effort": a.get("effort"), "ultracode": a.get("ultracode")}))
             self.hand_rescue(s["id"])
             return
         update_state(lambda st: st["handovers"].__setitem__(
             s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "queued",
                       "check": a["check"], "notes": a["notes"], "remote": a.get("remote"),
-                      "model": a.get("model"), "effort": a.get("effort")}))
+                      "model": a.get("model"), "effort": a.get("effort"), "ultracode": a.get("ultracode")}))
         self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
         self.ask_handovers(live_sessions())
         self.show_details()
@@ -4125,12 +4185,13 @@ class Sessions(Gtk.Window):
             self.hand_box.add(row)
         self.hand_box.set_visible(bool(rows))
 
-    def continue_from(self, s, path, notes="", remote=None, model=None, effort=None):
+    def continue_from(self, s, path, notes="", remote=None, model=None, effort=None, ultracode=False):
         bad = handover.usable(path)
         if bad:
             self.say(f"  ❌ {bad}: {path}")
             return
-        ok, msg = handover.go_on(s, path, notes, mine=True, remote=remote, model=model, effort=effort)
+        ok, msg = handover.go_on(s, path, notes, mine=True, remote=remote, model=model, effort=effort,
+                                 ultracode=ultracode)
         if ok:
             family.expect(s["id"], "handover", self.sessions, path)
         self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
@@ -4207,7 +4268,8 @@ class Sessions(Gtk.Window):
             if mine:
                 try:                                  # whatever goes wrong, it isn't forgotten
                     ok, msg = handover.go_on(s, h["path"], h.get("notes") or "", remote=h.get("remote"),
-                                             model=h.get("model"), effort=h.get("effort"))
+                                             model=h.get("model"), effort=h.get("effort"),
+                                             ultracode=h.get("ultracode"))
                 except Exception as e:
                     ok, msg = False, str(e)
                 if ok:
