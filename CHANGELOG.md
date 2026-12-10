@@ -3,15 +3,15 @@
 ## 0.13.0: answer Claude's permission questions
 
 - **Allow or deny a permission question from Musterpoint.** When a session asks "Do you want to proceed?",
-  the chat view and Needs you show the whole step it wants to run, with **Allow once**, **Deny** and
-  **Terminal**. The step comes from Claude itself: with Settings > Answer permission questions here,
-  Claude hands each step it asks about to a small Musterpoint hook (which decides nothing), so text
-  printed on a screen can never stand in for the real question and a long command is shown whole.
-  Allow is offered only when this very session is waiting for permission, its screen shows that same
-  step as Claude's question at the bottom, and the first choice is a plain "Yes"; it presses "1" (this
-  once). Deny presses Esc. Choices that change settings ("always allow", "auto mode") stay in the
-  session's own window. Sessions opened by Musterpoint (in tmux) only. Reviewed for security (Kimi)
-  before release; every finding fixed.
+  the chat view and Needs you show the whole step (from Claude itself: with Settings > Answer permission
+  questions here, Claude hands each step it asks about to a small Musterpoint hook, which decides nothing),
+  with **Allow once**, **Deny** and **Terminal**. Allow is offered only for a shell command, only when
+  exactly one step was handed over for this very question, the command on the screen is word for word that
+  step, Claude's question is at the bottom of the screen, its first choice is a plain "Yes", and the
+  conversation is open in one place only; Musterpoint looks once more just before pressing "1". Edits and
+  other steps show every detail and can be denied here or answered in their window. Deny presses Esc.
+  An answered step is forgotten; switching the hook off forgets them all. Two security reviews (Kimi)
+  before release; every finding fixed or the case refused.
 - **Live Claude limits** (Settings): adds a small status line to Claude Code that hands Musterpoint your
   weekly and 5-hour use after every reply and shows them at the bottom of each session. Claude's settings
   are backed up first, and someone else's status line is never replaced.
@@ -19,6 +19,7 @@
   Switchboard's).
 - **The Machine and Usage pages use the whole width**: the session details panel steps aside there, the
   tiles wrap onto more lines, and the window can be made narrow again.
+- Uninstalling takes Musterpoint's status line and hook out of Claude's settings (others stay).
 - **The chat view never just stops**: if reading the newest messages fails it says so, and after a few
   tries reads the whole conversation again.
 - **Typing boxes look like typing boxes**: a border and their own shade in every theme. The chosen round

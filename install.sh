@@ -113,7 +113,9 @@ NEW="$APP/.new"
 rm -rf "$NEW" && mkdir -p "$NEW"
 cp -r "$HERE/musterpoint" "$HERE/bin" "$HERE/data" "$NEW/"
 find "$NEW" -name __pycache__ -prune -exec rm -rf {} +
-sed -i "1s|.*|#!$PY|" "$NEW/bin/musterpoint"     # the Python that was just checked
+for f in musterpoint musterpoint-statusline musterpoint-permission-hook; do
+  sed -i "1s|.*|#!$PY|" "$NEW/bin/$f"            # the Python that was just checked
+done
 for d in musterpoint bin data; do rm -rf "${APP:?}/$d" && mv "$NEW/$d" "$APP/$d"; done
 rm -rf "$NEW" "${APP:?}/switchboard"                # (the code under its old name)
 ln -sfnT "$APP/bin/musterpoint" "$BIN/musterpoint"

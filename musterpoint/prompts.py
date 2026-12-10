@@ -52,7 +52,7 @@ def parse(screen):
     if not choices or choices[0][0] != 1:
         return None
     after = [l.strip() for l in lines[last + 1:] if l.strip()]
-    at_bottom = len(after) <= 2 and (not after or "esc" in after[-1].lower())   # Claude's own footer only
+    at_bottom = len(after) == 1 and "esc to cancel" in after[0]       # Claude's own footer, and nothing else
     top = max((i for i in range(q) if RULE.match(lines[i])), default=None)
     block = [l.strip() for l in (lines[top + 1:q] if top is not None else lines[max(0, q - 30):q])]
     while block and not block[0]:
@@ -76,8 +76,8 @@ PERMS = os.path.join(core.STATE, "permissions")    # written by Musterpoint's pe
 
 
 def pending(sid):
-    """The steps this session asked permission for in the last half hour, newest last:
-    [{"id", "name", "input"}], as Claude handed them to Musterpoint's permission hook."""
+    """The steps this session asked permission for, as Claude handed them to Musterpoint's hook:
+    [{"id", "at", "name", "input"}], oldest first."""
     try:
         with open(os.path.join(PERMS, sid + ".json")) as fh:
             recs = json.load(fh)
@@ -85,31 +85,48 @@ def pending(sid):
         return []
     out = []
     for r in recs if isinstance(recs, list) else []:
-        if isinstance(r, dict) and isinstance(r.get("tool_input"), dict) and isinstance(r.get("at"), (int, float)) \
-                and time.time() - r["at"] < 1800:
-            out.append({"id": f"{r['at']:.6f}", "name": str(r.get("tool_name") or ""), "input": r["tool_input"]})
+        if isinstance(r, dict) and isinstance(r.get("tool_input"), dict) and isinstance(r.get("at"), (int, float)):
+            out.append({"id": f"{r['at']:.6f}", "at": r["at"], "name": str(r.get("tool_name") or ""),
+                        "input": r["tool_input"]})
     return out
 
 
+def fresh(sid, since):
+    """The one step handed over for this waiting moment (Claude calls the hook just before it marks
+    itself waiting), or None when there is none or more than one."""
+    near = [r for r in pending(sid) if since - 15 <= r["at"] <= since + 3]
+    return near[0] if len(near) == 1 else None
+
+
+def forget(sid, step_id):
+    """Drop a step once it has been answered, so it can never stand in for a later one."""
+    path = os.path.join(PERMS, sid + ".json")
+    try:
+        with open(path) as fh:
+            recs = json.load(fh)
+        keep = [r for r in recs if not (isinstance(r, dict) and f"{r.get('at', 0):.6f}" == step_id)]
+        core.atomic_write(path, json.dumps(keep))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def _matches(p, step):
-    """Does the question on the screen ask about this recorded step?"""
-    inp = step["input"]
-    if step["name"] == "Bash":
-        return bool(p["detail"]) and _squash(p["detail"]) == _squash(str(inp.get("command", "")))
-    where = inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or inp.get("url") or ""
-    if not isinstance(where, str) or not where:
+    """Is the question on the screen this step's shell command, word for word? (Only shell commands
+    can be checked that exactly; other steps can be denied here, and answered in their window.)"""
+    if step["name"] != "Bash" or p["kind"] != "Bash command":
         return False
-    screen = " ".join([p["kind"], p["title"], p["detail"], p["question"]])
-    return where in screen or os.path.basename(where) in screen
+    cmd = str(step["input"].get("command", ""))
+    if re.search(r"[ \t]{2,}|\t", cmd):
+        return False                                  # spacing the screen can't show faithfully
+    return bool(p["detail"]) and p["detail"].split() == cmd.split()
 
 
 def shown(step):
-    """The step's input as you are shown it: the whole command, or what it changes and where."""
+    """The step as you are shown it: a shell command whole; anything else as all of its input."""
     inp = step["input"]
-    if step["name"] == "Bash":
-        return str(inp.get("command", ""))
-    keep = {k: v for k, v in inp.items() if isinstance(v, (str, int, float, bool))}
-    return "\n".join(f"{k}: {v}" for k, v in keep.items())
+    if step["name"] == "Bash" and isinstance(inp.get("command"), str):
+        return inp["command"]
+    return f"{step['name']}\n" + json.dumps(inp, indent=2, ensure_ascii=False)
 
 
 def _ready(sid, lv):
@@ -120,6 +137,8 @@ def _ready(sid, lv):
     now = core.live_sessions().get(sid)
     if not now or now.get("pid") != lv.get("pid") or core._pane(now) != pane:
         return "", "it isn't the same session any more"
+    if _open_twice(sid):
+        return "", "this conversation is open in two places, so answer it in its window"
     if now.get("status") != "waiting" or "permission" not in (now.get("waitingFor") or ""):
         return "", "it isn't waiting for a permission answer any more"
     if not core._owns(pane, lv["pid"]):
@@ -131,6 +150,20 @@ def _ready(sid, lv):
     return pane, ""
 
 
+def _open_twice(sid):
+    n = 0
+    for f in os.listdir(core.LIVE_DIR) if os.path.isdir(core.LIVE_DIR) else []:
+        try:
+            with open(os.path.join(core.LIVE_DIR, f)) as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("sessionId") == sid and isinstance(d.get("pid"), int) \
+                and os.path.exists(f"/proc/{d['pid']}"):
+            n += 1
+    return n > 1
+
+
 def read(sid, lv, path, wait=0.0):
     """What a waiting session asks: {"step", "text", "can_allow", "why_not", "seen", ...} or None.
     wait: seconds to give Claude to write the step down (it marks itself waiting a moment before)."""
@@ -140,19 +173,26 @@ def read(sid, lv, path, wait=0.0):
     p = parse(core._screen(pane))
     if not p:
         return None
+    since = (core.live_sessions().get(sid) or lv).get("since") or 0
+    since = since / 1000 if since > 1e11 else since
     end = time.time() + wait
     while True:
-        step = next((s for s in reversed(pending(sid)) if _matches(p, s)), None)
+        step = fresh(sid, since) if since else None
         if step or time.time() >= end:
             break
         time.sleep(0.4)
+    matched = bool(step) and _matches(p, step)
     why = ""
     if not p["at_bottom"]:
         why = "the question isn't at the bottom of its screen as Claude shows it"
     elif not step and not os.path.isdir(PERMS):
         why = "switch on Settings > Answer permission questions here first"
     elif not step:
-        why = "the question on its screen doesn't match the step Claude handed over"
+        why = "Claude didn't hand over exactly one step for this question"
+    elif step["name"] != "Bash":
+        why = "only shell commands can be checked exactly enough to allow here"
+    elif not matched:
+        why = "the command on its screen isn't word for word the one Claude handed over"
     elif _squash(p["choices"][0][1]).lower() != "yes":
         why = f"its first choice is “{p['choices'][0][1]}”, not a plain Yes"
     elif len(shown(step)) > SHOW:
@@ -178,6 +218,9 @@ def answer(sid, lv, path, allow, seen):
         pane, why = _ready(sid, lv)
         if not pane:
             return False, why
+        last = parse(core._screen(pane))                # one last look, straight before the key
+        if not last or last["sig"] != seen.split(":", 1)[1] or (allow and not last["at_bottom"]):
+            return False, "it is asking something different now: look again before answering"
         key = "1" if allow else "Escape"
         if subprocess.run(["tmux", "send-keys", "-t", pane, key], timeout=5).returncode:
             return False, "the key couldn't be pressed"
@@ -186,5 +229,7 @@ def answer(sid, lv, path, allow, seen):
             time.sleep(0.4)
             again = parse(core._screen(pane))
             if not again or f"{seen.split(':')[0]}:{again['sig']}" != seen:
+                if r["step"]:
+                    forget(sid, r["step"]["id"])        # answered: it can never stand in for a later one
                 return True, "allowed, this once" if allow else "denied: it will ask what to do instead"
         return False, "the key was pressed, but the question is still there; look at its window"

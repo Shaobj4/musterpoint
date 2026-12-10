@@ -8,6 +8,7 @@ check that the question on the screen is really that one before it offers Allow.
 it prints nothing, so Claude asks you exactly as before. Switch it on or off in Musterpoint:
 Settings > Answer permission questions here.
 """
+import fcntl
 import json
 import os
 import re
@@ -19,8 +20,11 @@ DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "musterpoint", "p
 
 
 def main():
+    raw = sys.stdin.read(2_000_001)
+    if len(raw) > 2_000_000:
+        return                                        # too big to show: Claude asks as usual
     try:
-        d = json.load(sys.stdin)
+        d = json.loads(raw)
     except ValueError:
         return
     if not isinstance(d, dict):
@@ -31,18 +35,20 @@ def main():
     path = os.path.join(DIR, sid + ".json")
     try:
         os.makedirs(DIR, mode=0o700, exist_ok=True)
-        try:
-            with open(path) as fh:
-                old = json.load(fh)
-            old = old if isinstance(old, list) else []
-        except (OSError, ValueError):
-            old = []
-        new = old[-4:] + [{"at": time.time(), "tool_name": str(d.get("tool_name") or ""),
-                           "tool_input": d["tool_input"], "cwd": str(d.get("cwd") or "")}]
-        fd, tmp = tempfile.mkstemp(prefix=".perm-", dir=DIR)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(new, fh)
-        os.replace(tmp, path)
+        with open(os.path.join(DIR, ".lock"), "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)            # two questions at once can't drop each other
+            try:
+                with open(path) as fh:
+                    old = json.load(fh)
+                old = old if isinstance(old, list) else []
+            except (OSError, ValueError):
+                old = []
+            new = old[-2:] + [{"at": time.time(), "tool_name": str(d.get("tool_name") or ""),
+                               "tool_input": d["tool_input"], "cwd": str(d.get("cwd") or "")}]
+            fd, tmp = tempfile.mkstemp(prefix=".perm-", dir=DIR)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(new, fh)
+            os.replace(tmp, path)
     except OSError:
         pass
 

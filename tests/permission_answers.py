@@ -50,13 +50,13 @@ conv = ""
 HOOK = os.path.join(os.environ["SB_CODE"], "bin", "musterpoint-permission-hook")
 
 
-def record(cmd):
-    real([sys.executable, HOOK], input=json.dumps({"session_id": SID, "tool_name": "Bash", "hook_event_name":
-         "PermissionRequest", "tool_input": {"command": cmd, "description": "x"}}), text=True,
+def record(cmd, tool="Bash", inp=None):
+    real([sys.executable, HOOK], input=json.dumps({"session_id": SID, "tool_name": tool, "hook_event_name":
+         "PermissionRequest", "tool_input": inp or {"command": cmd, "description": "x"}}), text=True,
          env=dict(os.environ, HOME=H), check=True)
 
 
-def forget():
+def forget_all():
     try:
         os.remove(os.path.join(prompts.PERMS, SID + ".json"))
     except OSError:
@@ -65,10 +65,12 @@ def forget():
 
 state = {}
 core.live_sessions = lambda: {k: dict(v) for k, v in state.items()}
-record("echo earlier")
 record("touch /tmp/demo/made-this")
 assert [x["input"]["command"] for x in prompts.pending(SID)][-1] == "touch /tmp/demo/made-this"
 assert oct(os.stat(prompts.PERMS).st_mode & 0o777) == "0o700"
+big = "x" * 2_100_000
+record(big)                                           # too big: not noted, Claude asks as usual
+assert all(len(x["input"].get("command", "")) < 2_000_000 for x in prompts.pending(SID))
 
 rec = os.path.join(H, "got.txt")
 fake = os.path.join(H, "fakeclaude.py")
@@ -83,6 +85,7 @@ def write_fake(screen):
 
 
 def start(screen=SCREEN):
+    """A pretend Claude showing the question; it marked itself waiting just now (after the hook ran)."""
     write_fake(screen)
     if os.path.exists(rec):
         os.remove(rec)
@@ -92,17 +95,23 @@ def start(screen=SCREEN):
     out = real(["tmux", "-L", SOCK, "list-panes", "-t", "t", "-F", "#{pane_id} #{pane_pid}"], capture_output=True,
                text=True).stdout.split()
     lv = {"pid": int(out[1]), "tmux": "t." + out[0], "status": "waiting", "waitingFor": "permission prompt",
-          "kind": "interactive"}
+          "kind": "interactive", "since": time.time() * 1000}
     state.clear()
     state[SID] = dict(lv)
     return lv
 
 
-lv = start()
+def ask(cmd, screen=SCREEN, **k):
+    forget_all()
+    record(cmd, **k)
+    return start(screen)
+
+
+lv = ask("touch /tmp/demo/made-this")
 r = prompts.read(SID, lv, conv)
 assert r and r["can_allow"] and r["text"] == "touch /tmp/demo/made-this", r
 # never another session, never a question you didn't see, never when it isn't waiting
-assert prompts.answer("99999999-2222-3333-4444-555555555555", lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
+assert prompts.answer("99999999-2222-3333-4444-555555555555", lv, conv, True, r["seen"])[0] is False
 assert prompts.answer(SID, lv, conv, True, "x:y")[0] is False and not os.path.exists(rec)
 state[SID]["status"] = "busy"
 assert prompts.answer(SID, lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
@@ -110,28 +119,64 @@ state[SID]["status"] = "waiting"
 ok, msg = prompts.answer(SID, lv, conv, True, r["seen"])
 time.sleep(0.4)
 assert ok and open(rec).read() == "allowed", (ok, msg)
+assert not prompts.pending(SID), "an answered step is forgotten"
 
-# text printed on the screen can't stand in for the real step: the screen says one thing, the record another
-forget()
-record("rm -rf /tmp/demo/everything")
-lv = start()
+# the screen says one thing, Claude's record another: no Allow, but saying no works
+lv = ask("rm -rf /tmp/demo/everything")
 r = prompts.read(SID, lv, conv)
-assert r and not r["can_allow"] and "doesn't match" in r["why_not"], r
+assert r and not r["can_allow"] and "word for word" in r["why_not"], r
+assert r["text"] == "rm -rf /tmp/demo/everything", "you see what Claude really asked"
 assert prompts.answer(SID, lv, conv, True, r["seen"])[0] is False and not os.path.exists(rec)
-ok, msg = prompts.answer(SID, lv, conv, False, r["seen"])          # saying no is always possible
+ok, msg = prompts.answer(SID, lv, conv, False, r["seen"])
 time.sleep(0.4)
 assert ok and open(rec).read() == "denied", (ok, msg)
 
-# a first choice that changes settings is never pressed from here
-forget()
+# an old record never stands in for the current question; two at once are refused
+forget_all()
 record("touch /tmp/demo/made-this")
-lv = start(SCREEN.replace("❯ 1. Yes\n", "❯ 1. Yes, and always allow access to /tmp/demo from this project\n"))
+time.sleep(0.1)
+lv = start()
+state[SID]["since"] = lv["since"] = (time.time() + 60) * 1000          # it started waiting a minute later
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "exactly one step" in r["why_not"], r
+forget_all()
+record("touch /tmp/demo/made-this")
+record("touch /tmp/demo/made-this")
+lv = start()
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "exactly one step" in r["why_not"], r
+
+# a first choice that changes settings is never pressed from here
+lv = ask("touch /tmp/demo/made-this", SCREEN.replace("❯ 1. Yes\n", "❯ 1. Yes, and always allow access to /tmp/demo from this project\n"))
 r = prompts.read(SID, lv, conv)
 assert r and not r["can_allow"] and "not a plain Yes" in r["why_not"], r
 
+# spacing the screen can't show faithfully: no Allow
+lv = ask("echo 'a  b'", SCREEN.replace("touch /tmp/demo/made-this", "echo 'a  b'"))
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"], r
+
+# an edit: you see all of it (every field), but it is answered in its window or denied here
+lv = ask("", tool="MultiEdit", inp={"file_path": "/tmp/demo/settings.json", "edits": [{"old_string": "auto: false",
+         "new_string": "auto: true"}]})
+r = prompts.read(SID, lv, conv)
+assert r and not r["can_allow"] and "only shell commands" in r["why_not"], r
+assert "auto: true" in r["text"] and "/tmp/demo/settings.json" in r["text"], r["text"]
+
+# the same conversation open in two places: answered in its window
+os.makedirs(core.LIVE_DIR, exist_ok=True)
+for i, pid in enumerate((os.getpid(), os.getppid())):
+    json.dump({"pid": pid, "sessionId": SID}, open(os.path.join(core.LIVE_DIR, f"{i}.json"), "w"))
+lv = ask("touch /tmp/demo/made-this")
+r = prompts.read(SID, lv, conv)
+assert r is None or not r["can_allow"], r
+assert prompts.answer(SID, lv, conv, True, "x:" + prompts.parse(SCREEN)["sig"])[0] is False
+for i in range(2):
+    os.remove(os.path.join(core.LIVE_DIR, f"{i}.json"))
+
 # a long command is shown whole, from the record
 long_cmd = "echo start " + "# harmless comment " * 300 + "&& rm -rf /tmp/demo/x"
-forget()
+forget_all()
 record(long_cmd)
 step = prompts.pending(SID)[-1]
 assert prompts.shown(step) == long_cmd and "rm -rf /tmp/demo/x" in prompts.shown(step)

@@ -335,6 +335,14 @@ def edit_claude_settings(change):
     """Change Claude Code's settings file safely. change(settings) edits the dict in place and returns a
     problem, "" to go on, or None for "nothing to do". A backup is kept the first time; nothing is
     written if the file changed meanwhile; a linked settings file stays linked. Returns a problem or ""."""
+    import fcntl
+    core._private_dir(core.STATE)
+    with open(os.path.join(core.STATE, "claude-settings.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)                # two Musterpoint windows never write it at once
+        return _edit_claude_settings(change)
+
+
+def _edit_claude_settings(change):
     real = os.path.realpath(CLAUDE_SETTINGS)
     try:
         with open(real) as fh:
@@ -354,9 +362,7 @@ def edit_claude_settings(change):
     try:
         backup = CLAUDE_SETTINGS + ".before-musterpoint"
         if text and not os.path.exists(backup):
-            with open(backup, "w") as fh:
-                fh.write(text)
-            os.chmod(backup, 0o600)
+            core.atomic_write(backup, text, mode=0o600, safe=True)
         os.makedirs(os.path.dirname(real), exist_ok=True)
         try:
             with open(real) as fh:
@@ -365,7 +371,7 @@ def edit_claude_settings(change):
             now = ""
         if now != text:                                  # Claude changed it meanwhile: never overwrite that
             return "Claude's settings changed just now; nothing was written, try again"
-        core.atomic_write(real, json.dumps(d, indent=2) + "\n")
+        core.atomic_write(real, json.dumps(d, indent=2) + "\n", safe=True)
     except OSError as e:
         return f"Claude's settings couldn't be saved ({e})"
     return ""
@@ -434,7 +440,11 @@ def set_permission_hook(on):
         else:
             hooks.pop("PermissionRequest", None)
         return ""
-    return edit_claude_settings(change)
+    problem = edit_claude_settings(change)
+    if not problem and not on:                        # off: what it noted goes too
+        import shutil
+        shutil.rmtree(os.path.join(core.STATE, "permissions"), ignore_errors=True)
+    return problem
 
 
 BILLING_PAGES = {"claude": "https://claude.ai/settings/billing",

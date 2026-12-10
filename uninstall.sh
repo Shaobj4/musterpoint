@@ -6,7 +6,19 @@
 set -euo pipefail
 "$HOME/.local/bin/musterpoint" --stop-watch >/dev/null 2>&1 || true
 "$HOME/.local/bin/musterpoint" --stop-phone-page --off >/dev/null 2>&1 || true
+# Take Musterpoint's status line and permission hook out of Claude's settings first (others stay)
+if [ -d "$HOME/.local/share/musterpoint/app/musterpoint" ]; then
+  /usr/bin/env python3 - "$HOME/.local/share/musterpoint/app" <<'PY' || echo "Note: check ~/.claude/settings.json for Musterpoint entries."
+import sys
+sys.path.insert(0, sys.argv[1])
+from musterpoint import limits
+for p in (limits.set_statusline(False), limits.set_permission_hook(False)):
+    if p:
+        print("Note:", p)
+PY
+fi
 rm -rf "$HOME/.local/share/musterpoint/app"
+rm -f "$HOME/.local/bin/musterpoint-statusline" "$HOME/.local/bin/musterpoint-permission-hook"
 rm -f "$HOME/.local/bin/musterpoint" "$HOME/.local/share/applications/musterpoint.desktop" \
       "$HOME/.local/share/icons/hicolor/scalable/apps/musterpoint.svg" \
       "$HOME"/.local/share/icons/hicolor/*x*/apps/musterpoint.png \
