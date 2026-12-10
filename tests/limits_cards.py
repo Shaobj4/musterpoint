@@ -22,8 +22,10 @@ with open(os.path.join(d, "rollout-a.jsonl"), "w") as fh:
             "credits": {"has_credits": True, "unlimited": False, "balance": "500"}, "plan_type": "plus"}}}) + "\n")
 c = limits.codex()
 assert c["plan"] == "Plus" and c["credits"] == "credits: 500", c
-assert [w["name"] for w in c["windows"]] == ["Weekly"] and c["windows"][0]["percent"] == 55.0, c["windows"]
-assert any("5-hour: reset since" in n for n in c["notes"]), c["notes"]
+assert c["windows"][0]["name"] == "Weekly" and c["windows"][0]["percent"] == 55.0, c["windows"]
+five = [w for w in c["windows"] if w["name"] == "5-hour"]
+assert five and five[0]["percent"] is None and five[0]["resets"] > now, "a new window: shown, but never guessed"
+assert any("5-hour: a new one began" in n for n in c["notes"]), c["notes"]
 # Claude: limit hits from conversations, newest of each kind
 ss = core.all_sessions()
 with open(ss[0]["path"], "a") as fh:

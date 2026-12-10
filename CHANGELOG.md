@@ -11,8 +11,11 @@
 - **A temperature gauge**, amber from 70°C and red from 90°C, with the graphics card and drives beside it.
 - **Busy now, at a glance**: each row has its program's own icon (or the session's tool) and small meters
   for its share of the processor, memory and graphics memory, lined up row under row.
-- **Usage page**: each plan window is a round meter. Codex's weekly meter shows a true 0% when its week
-  has started again and Codex hasn't been used since (instead of nothing).
+- **Usage page**: each plan window is a round meter. When a new window has begun since the last reading
+  (say Codex's new week), its meter says "new" with the next reset, instead of a stale number or a guess.
+- Red-teamed by Kimi (through OpenCode); fixed from it: no guessed Codex 0% (use elsewhere can't be seen
+  here); the schedule refreshes on its own, so Stop appears while an alarm rings; odd entries from the
+  alarm tool are skipped; a sensor coming or going redraws the page; the README says Focus mode.
 
 ## 0.14.0: the Machine page, at a glance and in control
 

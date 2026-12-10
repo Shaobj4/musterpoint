@@ -169,18 +169,14 @@ def codex():
                 resets = _ts(w.get("resets_at"))
                 if resets and resets < time.time():   # that window has reset since this reading
                     mins = int(w.get("window_minutes") or 0)
-                    used_since = any(mtime(f) > resets for f in files)
-                    if mins and not used_since:       # no Codex use since the reset: it is at 0%, for sure
-                        nxt = resets
+                    if mins:                          # a new window has begun; its use isn't known yet (Codex
+                        nxt = resets                  # may have been used elsewhere, e.g. in ChatGPT)
                         while nxt <= time.time():
                             nxt += mins * 60
-                        out["windows"].append({"name": _window_name(mins), "percent": 0.0, "resets": nxt,
-                                               "as_of": time.time(), "fresh": True})
-                        out["notes"].append(f"{_window_name(mins)}: started again; no Codex use since it reset "
-                                            f"(it was {float(w['used_percent']):.0f}% before)")
-                    else:
-                        out["notes"].append(f"{_window_name(mins)}: reset since this reading; use Codex once "
-                                            "for a new one")
+                        out["windows"].append({"name": _window_name(mins), "percent": None, "resets": nxt,
+                                               "as_of": at, "new": True})
+                    out["notes"].append(f"{_window_name(mins)}: a new one began since this reading (it was "
+                                        f"{float(w['used_percent']):.0f}% before); use Codex once for a reading")
                     continue
                 out["windows"].append({"name": _window_name(w.get("window_minutes")) + ("" if lid == "codex" else f" ({lid})"),
                                        "percent": float(w["used_percent"]), "resets": resets, "as_of": at})

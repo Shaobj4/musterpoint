@@ -1270,7 +1270,8 @@ class Sessions(Gtk.Window):
         game = held.get("_game") or []
         shown = [g for g in m["groups"] if self.machine_adv or g["paused"] or g["heavy"]
                  or (g["kind"] in ("job", "service") and g["cpu"] >= 1)]
-        sig = ([(g["key"], g["paused"]) for g in shown], bool(game), self.machine_adv)
+        sig = ([(g["key"], g["paused"], len(self._share(g))) for g in shown], bool(game), self.machine_adv,
+               sorted(self._levels(m)))                 # a sensor coming or going draws the page again
         if not fresh and sig == getattr(self, "_mach_sig", None):
             for g in shown:                           # same rows: just new numbers
                 bars = getattr(self, "_mach_nums", {}).get(g["key"])
@@ -1279,6 +1280,8 @@ class Sessions(Gtk.Window):
                         l.set_markup(f"<small><span alpha='60%'>{label}</span> <b>{_esc(text)}</b></small>")
                         bar.set_value(max(0.0, min(100.0, pct)))
             self._fill_gauges(m)
+            if time.time() - getattr(self, "_sched_at", 0) > 20:
+                self._fill_schedule()                 # an alarm may have started ringing
             return
         self._mach_sig, self._mach_nums, self._mach_tiles = sig, {}, {}
         box = self.machine_box
@@ -1606,6 +1609,9 @@ class Sessions(Gtk.Window):
             if box is not None:
                 box.hide()
             return
+        if getattr(self, "_sched_busy", False):
+            return
+        self._sched_busy, self._sched_at = True, time.time()
 
         def work():
             try:
@@ -1617,6 +1623,7 @@ class Sessions(Gtk.Window):
 
     def _show_schedule(self, d):
         from . import hardware
+        self._sched_busy = False
         box = self._sched_box
         for c in box.get_children():
             c.destroy()
@@ -1996,9 +2003,14 @@ class Sessions(Gtk.Window):
             for w in t["windows"]:                    # a round meter per window: used, and when it resets
                 gauge = Gauge(w["name"] + (" · limit reached" if w.get("limited") else ""))
                 gauge.set_size_request(150, 150)
-                gauge.set(w["percent"], f"{w['percent']:.0f}%", "resets " + self._when(w["resets"]))
-                gauge.set_tooltip_text(f"{w['percent']:.0f}% used, resets {self._when(w['resets'])} "
-                                       f"(as of {self._when(w['as_of'])})")
+                if w["percent"] is None:              # a new window: honest, not a guess
+                    gauge.set(None, "new", "resets " + self._when(w["resets"]))
+                    gauge.set_tooltip_text("A new window began since the last reading; its use isn't known until "
+                                           f"you next use it. Resets {self._when(w['resets'])}.")
+                else:
+                    gauge.set(w["percent"], f"{w['percent']:.0f}%", "resets " + self._when(w["resets"]))
+                    gauge.set_tooltip_text(f"{w['percent']:.0f}% used, resets {self._when(w['resets'])} "
+                                           f"(as of {self._when(w['as_of'])})")
                 meters.pack_start(gauge)
             card.pack_start(meters, False, False, 0)
         lines = list(t.get("notes") or [])

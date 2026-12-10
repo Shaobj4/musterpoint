@@ -48,6 +48,13 @@ assert hardware._wake_args(("at", "7am; reboot")) == [] and hardware._wake_args(
 assert hardware.sleep_when_done(("in", "30"))[0] and calls()[-1].endswith("pretend-sleep when-done --wake-in 30")
 assert hardware.sleep_status() == ""
 # the schedule: alarms through the alarm tool, every value checked first
+odd = tool("odd-alarm", """echo '{"alarms": [{"id": "9ea78e", "time": "07:40", "days": 7, "label": 5, "enabled": "yes"},
+ {"id": "../x", "time": "1"}, "junk"], "next": 3, "ringing": "no"}'""")
+config.CFG["alarm_tool"] = odd
+d = hardware.alarms()
+assert [a["id"] for a in d["alarms"]] == ["9ea78e"] and d["alarms"][0]["days"] == [] and d["alarms"][0]["enabled"] is False
+assert d["alarms"][0]["label"] == "5" and d["next"] is None and d["ringing"] is False
+config.CFG["alarm_tool"] = alarm
 d = hardware.alarms()
 assert d["alarms"][0]["time"] == "07:40" and d["next"]["label"] == "Mon 07:40"
 assert hardware.alarm_add("06:45", ["sa", "mo"], "beep")[0] and calls()[-1].endswith("pretend-alarm add 06:45 --days mo,sa --sound beep")

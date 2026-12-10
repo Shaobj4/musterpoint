@@ -279,7 +279,20 @@ def alarms():
         d = json.loads(out) if ok else None
     except ValueError:
         d = None
-    return d if isinstance(d, dict) and isinstance(d.get("alarms"), list) else None
+    if not isinstance(d, dict) or not isinstance(d.get("alarms"), list):
+        return None
+    good = []
+    for a in d["alarms"]:                              # only well-formed alarms are shown or changed
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str) or not re.fullmatch(r"[0-9a-f]{4,16}", a["id"]):
+            continue
+        days = a.get("days") if isinstance(a.get("days"), list) else []
+        good.append({"id": a["id"], "time": str(a.get("time", ""))[:5],
+                     "days": [x for x in days if x in DAYS], "sound": a.get("sound") if a.get("sound") in ("music", "beep") else "beep",
+                     "enabled": a.get("enabled") is True, "label": str(a.get("label") or "")[:60]})
+    nxt = d.get("next")
+    return {"alarms": good, "ringing": d.get("ringing") is True,
+            "next": {"label": str(nxt.get("label") or nxt.get("time") or "")[:60]} if isinstance(nxt, dict)
+            else (str(nxt)[:60] if isinstance(nxt, str) else None)}
 
 
 def _alarm_args(time_=None, days=None, sound=None):

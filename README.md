@@ -33,7 +33,7 @@ other company whose tools it works with.</i></p>
 - ⏳ **Answer from one place.** Every question your sessions are waiting on, in one page; answer it there,
   or say "I did it" and let the session check.
 - 💻 **See what each session is doing to your computer.** Processor, graphics card and memory per
-  session, even for background jobs it started, and a Game mode that pauses them all for you.
+  session, even for background jobs it started, and a Focus mode that pauses them all when you need the computer yourself.
 - ⏸ **Stop for the day, carry on tomorrow.** Pause every session cleanly, restart if you like, and reopen
   the lot with one click.
 - 📱 **From your phone too**, over your own private network, with a passcode.
@@ -81,7 +81,7 @@ The tools Musterpoint can't type into yet are read from their own files, so noth
   per model, and a countdown to each billing day, read from the tools' own files.
 - **Machine**: round gauges for the processor, graphics, memory and fans with a 10-minute line each;
   the power mode, fans and sleep (now, or when your sessions finish) in one click; and what is using
-  the computer, grouped by the session that started it, with Pause, Resume and a **Game mode**.
+  the computer, grouped by the session that started it, with Pause, Resume and a **Focus mode** (free the computer for a game, video editing or any big job of your own).
 - **Usage**: tokens per day and per session, counted from your own files. **Context meter**: how full
   a Claude session is.
 
