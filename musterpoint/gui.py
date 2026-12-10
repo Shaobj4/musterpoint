@@ -975,6 +975,8 @@ class Sessions(Gtk.Window):
             self._sampler = machine.Sampler()       # busy numbers need two readings to compare
             machine.sample(self._sampler, dict(self.live), list(self.sessions))
             time.sleep(0.25)
+        elif getattr(self, "_mach", None) and time.time() - self._sampler.at < 1.0:
+            return self._mach                         # too soon to say how busy anything is: reuse
         self._mach = machine.sample(self._sampler, dict(self.live), list(self.sessions))
         return self._mach
 

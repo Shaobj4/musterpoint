@@ -280,7 +280,7 @@ def sample(sampler, live, sessions):
     cpu = None
     if sampler.cpu and total > sampler.cpu[1]:
         cpu = 100.0 * (busy - sampler.cpu[0]) / (total - sampler.cpu[1])
-    gap = max(0.5, now - sampler.at) if sampler.at else None
+    gap = (now - sampler.at) if sampler.at and now - sampler.at >= 0.1 else None
     procs = _procs()
     gpu, gmem = _nvidia()
     cores = os.cpu_count() or 1

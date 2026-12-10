@@ -115,6 +115,9 @@ try:
     def a():
         w.update_load(wait=True)
         assert w.load_btn.get_label().startswith("CPU "), w.load_btn.get_label()
+        w.update_load(wait=True)                      # straight after: reused, never "all idle"
+        busy = next(x for x in w._mach["groups"] if x["key"] == "session:" + sid)
+        assert busy["work_cpu"] > 30, busy["work_cpu"]
         w.go_machine()
         pump()
         assert w.pages.get_visible_child_name() == "machine"

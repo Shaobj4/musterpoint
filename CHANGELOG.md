@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.2
+
+- The Machine page never shows everything as idle when two readings come close together (one less than a
+  second after the last is reused). Found by the tests on GitHub; a new check proves it.
+
 ## 0.11.1
 
 - The Machine page shows how busy each program is from the moment it opens (the first reading used to show
