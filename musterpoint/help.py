@@ -88,6 +88,9 @@ HELP = {
         "the file and part 2 opens straight away, told to read it and the old conversation.",
     "Have a fresh session check the handover first": "Before part 2 opens, a fresh session compares the "
         "handover with the whole conversation and adds anything missing. Safer, and uses some of your allowance.",
+    "Part 2 runs on": "Choose a different model or effort for part 2, for example Opus instead of Fable to "
+        "use less of your allowance. The fresh sessions that write or check the handover use it too. Leave "
+        "it on \"the same\" to carry on exactly as before.",
     "Show part 2 in the Claude app (Remote Control)": "Part 2 opens with Remote Control on, so you can follow "
         "and answer it on your phone or in the Claude app as well as here.",
 }

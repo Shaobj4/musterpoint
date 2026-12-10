@@ -32,8 +32,12 @@ parts = []
 pans = [(True, "opened")]
 
 
+part_opts = []
+
+
 def go_on(s, p, *a, **k):
     parts.append(p)
+    part_opts.append(k)
     if pans[0] is None:
         raise RuntimeError("boom")
     return pans[0]
@@ -245,7 +249,7 @@ def b():
     live[s["id"]] = mk()
     rescued = []
     h.start_rescue = lambda s, p, **k: (rescued.append(p), (True, "opened"))[1]
-    opt.update(rescue=True, check=False)
+    opt.update(rescue=True, check=False, model="opus", effort="medium")
     n, m = len(parts), len(asked)
     time.sleep(1.1)                                   # file names count seconds: not an earlier one
     w.on_handover()
@@ -261,6 +265,7 @@ def b():
     write(p)
     tick()
     assert len(parts) == n + 1 and parts[-1] == p and not hs()
+    assert part_opts[-1].get("model") == "opus" and part_opts[-1].get("effort") == "medium", part_opts[-1]
     # and if that fresh session can't open: kept, and Try again tries it again
     h.start_rescue = lambda s, p, **k: (rescued.append(p), (False, "no claude"))[1]
     w.hand_done = []
@@ -271,7 +276,7 @@ def b():
     pump()
     assert len(rescued) == 3
     w.hand_stop(s["id"])
-    opt["rescue"] = False
+    opt.update(rescue=False, model="", effort="")
     # asked the usual way, it answers "Prompt is too long": a fresh session takes over by itself
     h.start_rescue = lambda s, p, **k: (rescued.append(p), (True, "opened"))[1]
     answer[0] = (True, "asked")

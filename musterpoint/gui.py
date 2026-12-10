@@ -3460,7 +3460,7 @@ class Sessions(Gtk.Window):
             parent.add(l)
             return l
         label(f"<b>{_esc(s['title'][:80])}</b>\n<small>This session stays as it is. Part 2 opens in the "
-              f"same folder with the same settings ({_esc(same)}).</small>")
+              f"same folder with the same settings ({_esc(same)}), unless you choose others below.</small>")
         one = Gtk.RadioButton.new_with_label_from_widget(None, "Do it all for me")
         box.add(one)
         l1 = label(f"<small>The session {how} to write a full handover. Then part 2 opens, told to read it "
@@ -3493,6 +3493,25 @@ class Sessions(Gtk.Window):
             w.set_tooltip_text(helptext.tip(w.get_label()))
         rc.set_active(remote_default())
         box.add(rc)
+        now = handover.settings_of(s["path"])
+        mrow = Gtk.Box(spacing=8)
+        mrow.add(Gtk.Label(label="Part 2 runs on"))
+        mod = Gtk.ComboBoxText()
+        mod.append("", "the same model" + (f" ({short_model(now['model'])})" if now["model"] else ""))
+        for m in MODELS:
+            mod.append(m, m.capitalize())
+        mod.set_active_id("")
+        mrow.add(mod)
+        mrow.add(Gtk.Label(label="with effort"))
+        eff = Gtk.ComboBoxText()
+        eff.append("", "the same" + (f" ({now['effort']})" if now["effort"] else ""))
+        for e in EFFORTS:
+            eff.append(e, e)
+        eff.set_active_id("")
+        mrow.add(eff)
+        for w in (mod, eff):
+            w.set_tooltip_text(helptext.tip("Part 2 runs on"))
+        box.add(mrow)
         label("Anything to add for part 2? (optional)")
         tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
                           top_margin=6, bottom_margin=6)
@@ -3521,7 +3540,8 @@ class Sessions(Gtk.Window):
         b = tv.get_buffer()
         out = {"file": fc.get_filename() or "" if two.get_active() else "",
                "check": chk.get_active() and one.get_active(), "rescue": three.get_active(),
-               "remote": rc.get_active(),
+               "remote": rc.get_active(), "model": mod.get_active_id() or "",
+               "effort": eff.get_active_id() or "",
                "notes": claims.clean(b.get_text(b.get_start_iter(), b.get_end_iter(), False), 20000)}
         d.destroy()
         return out if ok else None
@@ -3559,18 +3579,21 @@ class Sessions(Gtk.Window):
         if not a:
             return
         if a["file"]:
-            self.continue_from(s, a["file"], a["notes"], remote=a.get("remote"))
+            self.continue_from(s, a["file"], a["notes"], remote=a.get("remote"),
+                               model=a.get("model"), effort=a.get("effort"))
             return
         path = handover.new_file(s)
         if a.get("rescue"):
             update_state(lambda st: st["handovers"].__setitem__(
                 s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "rescue",
-                          "check": False, "notes": a["notes"], "remote": a.get("remote")}))
+                          "check": False, "notes": a["notes"], "remote": a.get("remote"),
+                          "model": a.get("model"), "effort": a.get("effort")}))
             self.hand_rescue(s["id"])
             return
         update_state(lambda st: st["handovers"].__setitem__(
             s["id"], {"path": path, "asked": time.time(), "since": time.time(), "phase": "queued",
-                      "check": a["check"], "notes": a["notes"], "remote": a.get("remote")}))
+                      "check": a["check"], "notes": a["notes"], "remote": a.get("remote"),
+                      "model": a.get("model"), "effort": a.get("effort")}))
         self.say(f"  🤝 asking {s['title'][:50]} for its handover…")
         self.ask_handovers(live_sessions())
         self.show_details()
@@ -3671,7 +3694,7 @@ class Sessions(Gtk.Window):
         if not s or not h:
             return
         try:
-            ok, msg = handover.start_rescue(s, h["path"])
+            ok, msg = handover.start_rescue(s, h["path"], model=h.get("model"))
         except Exception as e:
             ok, msg = False, str(e)
         update_state(lambda st: st["handovers"].get(sid, {}).update(
@@ -3821,12 +3844,12 @@ class Sessions(Gtk.Window):
             self.hand_box.add(row)
         self.hand_box.set_visible(bool(rows))
 
-    def continue_from(self, s, path, notes="", remote=None):
+    def continue_from(self, s, path, notes="", remote=None, model=None, effort=None):
         bad = handover.usable(path)
         if bad:
             self.say(f"  ❌ {bad}: {path}")
             return
-        ok, msg = handover.go_on(s, path, notes, mine=True, remote=remote)
+        ok, msg = handover.go_on(s, path, notes, mine=True, remote=remote, model=model, effort=effort)
         if ok:
             family.expect(s["id"], "handover", self.sessions, path)
         self.say(f"  {'🤝' if ok else '❌'} {s['title'][:50]}: part 2 — {msg}")
@@ -3883,7 +3906,7 @@ class Sessions(Gtk.Window):
                 update_state(begin)
                 if once:
                     try:
-                        ok, msg = handover.start_check(s, h["path"])
+                        ok, msg = handover.start_check(s, h["path"], model=h.get("model"))
                     except Exception as e:
                         ok, msg = False, str(e)
                     self.say(f"  {'🔎' if ok else '❌'} {s['title'][:50]}: a fresh session is checking "
@@ -3902,7 +3925,8 @@ class Sessions(Gtk.Window):
             update_state(take)
             if mine:
                 try:                                  # whatever goes wrong, it isn't forgotten
-                    ok, msg = handover.go_on(s, h["path"], h.get("notes") or "", remote=h.get("remote"))
+                    ok, msg = handover.go_on(s, h["path"], h.get("notes") or "", remote=h.get("remote"),
+                                             model=h.get("model"), effort=h.get("effort"))
                 except Exception as e:
                     ok, msg = False, str(e)
                 if ok:

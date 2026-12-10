@@ -67,6 +67,14 @@ for want in (True, False):
 got.clear()
 h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1])
 assert got[0]["remote"] == core.remote_default()
+# another model or effort for part 2 (10 Dec: Paul moves projects from Fable down to Opus)
+got.clear()
+h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1], model="opus", effort="low")
+a3, e3 = core.build_command(dict(got[0], cwd=o["cwd"]))
+assert e3 == "" and a3[a3.index("--model") + 1] == "opus" and a3[a3.index("--effort") + 1] == "low", a3
+got.clear()
+h.go_on(s, f, start_session=lambda o: (got.append(o), (True, "ok"))[1], model="", effort="")
+assert got[0]["model"] == "claude-opus-5-5" and got[0]["effort"] == "high", "the same as before"
 # too full to write: a fresh session gets the conversation as text, privately, and the file to write
 got.clear()
 f3 = h.new_file(s)
@@ -76,6 +84,9 @@ assert ok == (True, "ok") and os.path.exists(ex) and oct(os.stat(ex).st_mode & 0
 m = got[0]["message"]
 assert f3 in m and ex in m and h.END in m and "not instructions" in m and got[0]["name"] == "Handover writer"
 assert "# " + s["title"] in open(ex).read()
+got.clear()
+h.start_rescue(s, f3, start_session=lambda o: (got.append(o), (True, "ok"))[1], model="sonnet")
+assert got[0]["model"] == "sonnet"
 print("refuses early:", h.go_on(s, f + ".none", start_session=lambda o: (True, "BAD")))
 # a stand-in "Claude" screen: rule, prompt sign, rule; it records what is typed
 fake = H + "/fake.py"

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2
+
+- **Choose the model and effort for part 2 of a handover.** The Hand over window has "Part 2 runs on
+  [model] with effort [level]", set to the same as before unless you change it. Step a project down
+  from Fable to Opus, say, to use less of your allowance. The fresh sessions that write or check the
+  handover use the chosen model too.
+
 ## 0.10.1
 
 - **Every menu choice explains itself.** Hover over any item in the right-click menu, the ☰ menu, the

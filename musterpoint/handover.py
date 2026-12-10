@@ -299,11 +299,11 @@ def check_result(path):
     return (d["verdict"], ev) if len(ev) >= 15 else None
 
 
-def start_check(s, path, start_session=None):
+def start_check(s, path, start_session=None, model=None):
     """Open a fresh session that compares the handover with the conversation."""
     return (start_session or core.start_session)(
         {"cwd": s.get("cwd") or core.HOME, "name": "Handover check", "remote": core.remote_default(),
-         "model": settings_of(s["path"])["model"], "message": check_text(s, path)})
+         "model": model or settings_of(s["path"])["model"], "message": check_text(s, path)})
 
 
 FULL = 90                         # % of its context used: too full to write its own handover
@@ -356,7 +356,7 @@ def rescue_text(path, export):
             f"Make the last line exactly: {END}. Then stop, and do no other work.")
 
 
-def start_rescue(s, path, start_session=None):
+def start_rescue(s, path, start_session=None, model=None):
     """A session too full to write: a fresh one writes the handover from the saved conversation."""
     if not core.SESSION_ID.match(s.get("id", "")):
         return False, "not a valid session id"
@@ -374,7 +374,7 @@ def start_rescue(s, path, start_session=None):
     return (start_session or core.start_session)(
         {"cwd": s["cwd"] if s.get("cwd") and os.path.isdir(s["cwd"]) else core.HOME,    # (a drive may be out)
          "name": "Handover writer", "remote": core.remote_default(),
-         "model": settings_of(s["path"])["model"], "message": rescue_text(path, export)})
+         "model": model or settings_of(s["path"])["model"], "message": rescue_text(path, export)})
 
 
 def usable(path):
@@ -393,7 +393,7 @@ def part_name(title):
     return f"{m[1]} (part {int(m[2]) + 1})" if m else f"{title[:100]} (part 2)"
 
 
-def go_on(s, path, extra="", start_session=None, mine=False, remote=None):
+def go_on(s, path, extra="", start_session=None, mine=False, remote=None, model=None, effort=None):
     """Open the next part. mine: you picked the file yourself, so it needn't have our
     headings. remote: show it in the Claude app (None: your setting). Returns (ok, message)."""
     done, why = (not usable(path), usable(path)) if mine else ready(path)
@@ -405,6 +405,10 @@ def go_on(s, path, extra="", start_session=None, mine=False, remote=None):
             return False, "the earlier conversation's file couldn't be found"
     o = dict(settings_of(s["path"]), cwd=s.get("cwd") or core.HOME, remote=core.remote_default() if remote is None else bool(remote),
              name=part_name(s["title"]))
+    if model:                                         # you chose another model or effort for part 2
+        o["model"] = model
+    if effort:
+        o["effort"] = effort
     o["message"] = (f"You are continuing an earlier session. Read all of {path} first. The full "
                     f"earlier conversation is in {s['path']}: search it whenever a detail is "
                     "missing or unclear. Tell me in a few lines where things stand and what "
