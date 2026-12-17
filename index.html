@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Musterpoint, coming soon</title>
+<meta name="description" content="Every AI coding session, mustered in one window. Coming soon for Linux.">
+<style>
+  :root { --bg:#f6f4fb; --fg:#1d1b26; --muted:#5d5873; --accent:#6b4fd8; --card:#ffffff; --line:#e3def3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14121b; --fg:#ece9f5; --muted:#a59fbd; --accent:#a48cff; --card:#1d1a27; --line:#2d2840; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:17px/1.6 system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
+         min-height:100vh; display:flex; align-items:center; justify-content:center; padding:32px 16px; }
+  main { max-width:640px; width:100%; }
+  .tag { display:inline-block; font-size:13px; letter-spacing:.08em; text-transform:uppercase;
+         color:var(--accent); border:1px solid var(--line); border-radius:999px; padding:4px 12px; }
+  h1 { font-size:clamp(36px, 8vw, 56px); line-height:1.05; margin:18px 0 10px; letter-spacing:-.02em; }
+  .lede { font-size:20px; color:var(--muted); margin:0 0 28px; }
+  ul { list-style:none; padding:0; margin:0 0 28px; display:grid; gap:10px; }
+  li { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; }
+  li b { color:var(--fg); }
+  .note { color:var(--muted); font-size:15px; border-top:1px solid var(--line); padding-top:18px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">Coming soon</span>
+  <h1>Musterpoint</h1>
+  <p class="lede">Every AI coding session, mustered in one window.</p>
+  <ul>
+    <li><b>See who needs you.</b> Claude Code, Codex, OpenCode and more, side by side, with what each one is doing now.</li>
+    <li><b>Read and reply in one place.</b> A live chat view for every session, with read-aloud and pop-out windows.</li>
+    <li><b>Keep the thread.</b> Handovers between session parts, search across every conversation, summaries by a local model.</li>
+    <li><b>Private by design.</b> A Linux desktop app (GTK). Nothing leaves your computer.</li>
+  </ul>
+  <p class="note">Musterpoint is being tested thoroughly before its first public release.
+  Watch this repository to hear when it's ready. An unofficial tool, not made by Anthropic.</p>
+</main>
+</body>
+</html>
